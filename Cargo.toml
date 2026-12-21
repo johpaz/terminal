@@ -1,0 +1,27 @@
+[package]
+name = "terminal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui = "=0.2.2"
+gpui-component = { version = "=0.5.1", features = ["tree-sitter-languages"] }
+gpui-component-assets = "=0.5.1"
+sigmadock-terminal = "=0.1.2"
+portable-pty = "0.9"
+alacritty_terminal = "0.25.1"
+gtk = "0.18"
+wry = "0.55"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+url = "2"
+raw-window-handle = "0.6"
+x11rb = "0.13"
+
+[profile.dev]
+debug = 0
+
+# GPUI's legacy xattr dependency still references libc::ENOATTR on Linux.
+[patch.crates-io]
+xattr = { path = "compat/xattr" }

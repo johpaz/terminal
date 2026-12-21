@@ -1,0 +1,54 @@
+# Terminal GPUI
+
+Aplicación local para Fedora con Rust, GPUI, Alacritty y WebKitGTK. La ventana usa XWayland dentro de la sesión GNOME. El navegador se crea al abrir la primera URL.
+
+## Inicio
+
+Busca **Terminal GPUI** en GNOME o ejecuta `terminal-gpui /ruta/al/proyecto`. El lanzador de escritorio abre la carpeta desde la que se instaló la aplicación. Usa **Abrir carpeta** para cambiar de proyecto.
+
+Para instalar o actualizar el binario y el icono en tu cuenta, ejecuta `./install.sh`. El instalador usa Cargo, ImageMagick, desktop-file-utils y gtk-update-icon-cache.
+
+## Desarrollo
+
+Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar en otro repositorio, reemplaza el punto por su ruta o usa **Abrir carpeta**. El selector abre una nueva instancia. La compilación usa las bibliotecas de desarrollo GTK 3, WebKitGTK 4.1 y las dependencias gráficas de GPUI. El selector requiere Zenity.
+
+## Paneles
+
+- Arrastra los separadores para cambiar los tamaños. Arrastra una pestaña hasta el encabezado de otro panel para moverla.
+- **◫** y **⊟** separan la pestaña activa hacia la derecha o hacia abajo. Cuando está sola, abren una shell en el nuevo espacio.
+- **−** oculta el grupo completo. Pulsa su nombre en la barra inferior para recuperarlo. **□** maximiza y **❐** restaura.
+- **↗** abre el panel en otra ventana. Ciérrala para devolverlo al proyecto. Al cambiar de ventana el navegador vuelve a cargar la URL. Al minimizar y restaurar conserva la página.
+- **×** termina una sesión. Los botones superiores abren procesos independientes en la carpeta del proyecto. Los agentes usan la configuración y autenticación de sus propias CLI.
+- Pulsa **+ Nuevo archivo** en **Archivos**, escribe un nombre o una ruta como `src/ejemplo.rs` y pulsa **Enter**. La carpeta debe existir. Si el editor tiene cambios pendientes, el archivo se crea y la edición actual sigue abierta.
+- En **Archivos**, la flecha inserta la ruta en la última terminal seleccionada. El editor abre un archivo de texto a la vez y admite hasta 2 MB.
+- En **Git**, pulsa **Actualizar** después de cambios externos. **+** prepara el archivo y **−** lo retira del índice. **Commit** incluye el índice de Git completo. Haz clic en un archivo para comparar sus cambios, incluso antes del primer commit. La vista muestra hasta 500 líneas de 500 caracteres cada una. Al cerrar la comparación se muestran los últimos 20 commits de la rama. **Push** aparece si hay un remoto configurado y se ejecuta por separado.
+- En **Navegador**, escribe una URL o pulsa uno de los puertos para abrir un servidor que ya esté ejecutándose.
+
+| Atajo | Acción |
+| --- | --- |
+| Ctrl+B | Archivos |
+| Ctrl+Mayús+B | Navegador |
+| Ctrl+Mayús+G | Git |
+| Ctrl+Mayús+Enter | Maximizar o restaurar |
+| Ctrl+Mayús+D | Dividir con una shell |
+| Ctrl+Mayús+T | Nueva shell |
+| Ctrl+Tab | Siguiente pestaña del grupo |
+| Ctrl+C | Copiar selección o interrumpir el proceso si no hay selección |
+| Ctrl+Mayús+C | Copiar selección |
+| Ctrl+V o Ctrl+Mayús+V | Pegar en la terminal |
+| Ctrl+S | Guardar archivo |
+| F11 | Pantalla completa |
+
+Los atajos de GPUI funcionan con el foco en la interfaz principal. Al escribir dentro de una página, el motor web recibe el teclado.
+
+## Configuración
+
+En la terminal, arrastra para seleccionar, haz doble clic para seleccionar una palabra o triple clic para seleccionar una línea. Haz clic en una URL subrayada para abrirla en el navegador predeterminado. Con el clic derecho puedes copiar, pegar o copiar el enlace completo.
+
+La aplicación guarda la distribución y la URL por proyecto en `$XDG_CONFIG_HOME/terminal-gpui` o `~/.config/terminal-gpui`. Al reiniciar se inicia la shell principal. Las demás sesiones muestran un botón para volver a iniciar el programa.
+
+Para añadir botones crea `profiles.json` en ese directorio con un mapa de nombres a listas de ejecutable y argumentos. Por ejemplo, `{"Python":["python3","-i"]}`. Los comandos deben estar en el PATH de la aplicación o usar rutas absolutas.
+
+## Verificación
+
+Ejecuta `cargo test --locked` para comprobar la distribución y las operaciones Git en un repositorio temporal dentro de target. El paquete de compatibilidad de xattr reexporta la versión actual para resolver una dependencia antigua de GPUI en Linux.
