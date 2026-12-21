@@ -10,6 +10,7 @@ use alacritty_terminal::{
 use gpui::*;
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 mod links;
+mod mouse;
 use links::Links;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use sigmadock_terminal::{ColorPalette, input::keystroke_to_bytes};
@@ -141,6 +142,7 @@ pub struct Session {
     links: Links,
     press: Option<Press>,
     hovering: bool,
+    mouse: mouse::Mouse,
 }
 pub const FONT_FAMILY: &str = "Source Code Pro";
 const FONT_SIZE: f32 = 15.;
@@ -257,6 +259,7 @@ impl Session {
             links: Links::new(),
             press: None,
             hovering: false,
+            mouse: Default::default(),
         })
     }
     pub fn poll(&mut self) -> bool {
@@ -455,6 +458,14 @@ impl Render for Session {
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
                     w.focus(&s.focus);
                     let p = s.cell(e.position);
+                    if !e.modifiers.shift && s.mouse_mode() && s.links.at(&s.term, p).is_none() {
+                        s.press = None;
+                        s.term.selection = None;
+                        s.mouse.down = true;
+                        s.report(0, e.position, false);
+                        cx.notify();
+                        return;
+                    }
                     let kind = match e.click_count {
                         1 => SelectionType::Simple,
                         2 => SelectionType::Semantic,
@@ -472,6 +483,15 @@ impl Render for Session {
             )
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 let p = s.cell(e.position);
+                if !e.modifiers.shift
+                    && s.press.is_none()
+                    && s.mouse_mode()
+                    && (s.term.mode().contains(TermMode::MOUSE_MOTION)
+                        || (s.mouse.down && s.term.mode().contains(TermMode::MOUSE_DRAG)))
+                    && s.mouse.last != Some(p)
+                {
+                    s.report(if s.mouse.down { 32 } else { 35 }, e.position, false);
+                }
                 let hovering = !e.dragging() && s.links.at(&s.term, p).is_some();
                 if hovering != s.hovering {
                     s.hovering = hovering;
@@ -488,6 +508,11 @@ impl Render for Session {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseUpEvent, _, cx| {
+                    if s.mouse.down {
+                        s.mouse.down = false;
+                        s.report(0, e.position, true);
+                        return;
+                    }
                     if let Some(Press {
                         start,
                         link: Some(url),
@@ -499,14 +524,20 @@ impl Render for Session {
                     }
                 }),
             )
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.press = None))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseUpEvent, _, _| {
+                    s.press = None;
+                    if s.mouse.down {
+                        s.mouse.down = false;
+                        s.report(0, e.position, true);
+                    }
+                }),
+            )
             .on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, _, cx| {
-                s.links.dirty = true;
-                s.press = None;
-                let delta = f32::from(e.delta.pixel_delta(px(s.metrics.height)).y);
-                s.term
-                    .scroll_display(Scroll::Delta((delta / s.metrics.height).round() as i32));
-                cx.notify()
+                s.wheel(e);
+                cx.stop_propagation();
+                cx.notify();
             }))
             .child(
                 canvas(

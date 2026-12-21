@@ -217,6 +217,25 @@ impl Workspace {
             );
         }
         header = header.child(strip);
+        if let Term(id) = p
+            && r.w > 410.
+            && let Some(session) = self.terms.get(&id)
+        {
+            for (up, label) in [(true, "PgUp"), (false, "PgDn")] {
+                let session = session.clone();
+                header = header.child(
+                    button(format!("page-{id}-{label}"), label, false)
+                        .px_1()
+                        .on_click(cx.listener(move |_, _, w, cx| {
+                            session.update(cx, |s, cx| {
+                                w.focus(&s.focus);
+                                s.page(up);
+                                cx.notify();
+                            });
+                        })),
+                );
+            }
+        }
         if !floating {
             for (key, label) in [
                 ("side", "◫"),
@@ -631,8 +650,86 @@ impl Workspace {
         }
         panel.child(div().flex_1().min_h_0().child(list))
     }
+    fn publish_view(&self, cx: &mut Context<Self>) -> Div {
+        let git = &self.git;
+        let mut panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_3()
+            .gap_3()
+            .overflow_hidden()
+            .child(
+                row()
+                    .child(button("back-git", "‹ Cambios", false).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.publishing = false;
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        div()
+                            .text_color(rgb(MINT))
+                            .child(format!("Push · {}", git.branch)),
+                    ),
+            );
+        if git.remote.is_empty() {
+            panel=panel.child("Conectar con GitHub")
+              .child(div().text_color(rgb(MUTED)).child("Para conectar un repositorio existente, pega su URL o escribe usuario/repositorio. Para crear uno privado, escribe el nombre nuevo."))
+              .child(Input::new(&self.repo_input))
+              .child(row().child(button("connect","Conectar existente",true).on_click(cx.listener(|s,_,w,cx|{
+                  let name=s.repo_input.read(cx).value().to_string();
+                  s.git_action(git::Action::Connect(name),w,cx);
+              }))))
+              .child(row().child(button("new-repo","Crear repositorio privado",false).on_click(cx.listener(|s,_,w,cx|{
+                  let name=s.repo_input.read(cx).value().to_string();
+                  s.git_action(git::Action::Create(name),w,cx);
+              }))))
+              .child(div().text_color(rgb(MUTED)).child("El código se sube al confirmar Push en el siguiente paso."));
+        } else if git.history.is_empty() || git.branch == "HEAD" {
+            panel = panel.child("Necesitas una rama con al menos un commit para hacer Push.");
+        } else {
+            panel = panel.child("Subir los commits de esta rama").child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child(format!("Último commit · {}", git.history[0])),
+            );
+            for (i, name) in git.remote.iter().enumerate() {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(MINT))
+                        .child(git.destinations[i].clone()),
+                );
+                let remote = name.clone();
+                let branch = git.branch.clone();
+                panel = panel.child(
+                    row().child(
+                        button(
+                            format!("push-{i}"),
+                            format!("Push a {name}/{}", git.branch),
+                            true,
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.git_action(git::Action::Push(remote.clone(), branch.clone()), w, cx)
+                        })),
+                    ),
+                );
+            }
+        }
+        panel.child(
+            div()
+                .id("publish-note")
+                .min_h_0()
+                .overflow_y_scroll()
+                .text_color(rgb(TEXT))
+                .child(self.publish_note.clone()),
+        )
+    }
     fn git_view(&self, width: f32, floating: bool, cx: &mut Context<Self>) -> Div {
         let git = &self.git;
+        if self.publishing {
+            return self.publish_view(cx);
+        }
         if let Some((path, staged)) = &git.selected {
             return self.git_review(path, *staged, width, floating, cx);
         }
@@ -657,6 +754,13 @@ impl Workspace {
                             .truncate()
                             .child(format!("Cambios · {}", git.branch)),
                     )
+                    .child(button("push-open", "Push ↑", true).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.publish_note.clear();
+                            s.publishing = true;
+                            cx.notify();
+                        },
+                    )))
                     .child(
                         button(
                             "refresh",
@@ -680,9 +784,9 @@ impl Workspace {
                     .child(format!(
                         "{}  ·  {}",
                         if git.remote.is_empty() {
-                            "Solo local"
+                            "Solo local".to_owned()
                         } else {
-                            &git.remote
+                            git.remote.join(", ")
                         },
                         git.history
                             .first()
@@ -825,12 +929,6 @@ impl Workspace {
                     .truncate()
                     .text_color(rgb(MUTED))
                     .child("Sin archivos preparados"),
-            );
-        }
-        if !git.remote.is_empty() {
-            actions = actions.child(
-                button("push", "Push", false)
-                    .on_click(cx.listener(|s, _, w, cx| s.git_action(git::Action::Push, w, cx))),
             );
         }
         panel.child(Input::new(&self.message)).child(actions)

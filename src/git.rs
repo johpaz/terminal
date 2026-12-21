@@ -12,7 +12,8 @@ pub struct Snapshot {
     pub counts: (usize, usize),
     pub selected: Option<(PathBuf, bool)>,
     pub history: Vec<String>,
-    pub remote: String,
+    pub remote: Vec<String>,
+    pub destinations: Vec<String>,
 }
 pub enum Action {
     Refresh,
@@ -21,7 +22,9 @@ pub enum Action {
     StageAll(Vec<PathBuf>),
     Unstage(PathBuf),
     Commit(String),
-    Push,
+    Connect(String),
+    Create(String),
+    Push(String, String),
 }
 fn run(root: &Path, args: &[&str], path: Option<&Path>) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
@@ -42,6 +45,40 @@ fn run(root: &Path, args: &[&str], path: Option<&Path>) -> Result<Vec<u8>> {
         )
     }
     Ok(out.stdout)
+}
+fn github_name(input: &str, create: bool) -> Result<String> {
+    let input = input.trim().trim_end_matches('/');
+    let name = input
+        .strip_prefix("https://github.com/")
+        .or_else(|| input.strip_prefix("git@github.com:"))
+        .unwrap_or(input);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let parts: Vec<_> = name.split('/').collect();
+    anyhow::ensure!(
+        (parts.len() == 2 || (create && parts.len() == 1))
+            && parts.iter().all(|p| !p.is_empty()
+                && !p.starts_with('-')
+                && !matches!(*p, "." | "..")
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))),
+        "Usa usuario/repositorio o una URL de GitHub válida."
+    );
+    Ok(name.to_owned())
+}
+fn gh(root: &Path, args: &[&str]) -> Result<()> {
+    let out = Command::new("gh")
+        .current_dir(root)
+        .env("GH_HOST", "github.com")
+        .env("GH_PROMPT_DISABLED", "1")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "GitHub · {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(())
 }
 pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
     // Porcelain paths are always relative to the repository root.
@@ -84,8 +121,51 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
             anyhow::ensure!(!msg.trim().is_empty(), "Escribe un mensaje");
             run(root, &["commit", "-m", &msg], None)?;
         }
-        Action::Push => {
-            run(root, &["push"], None)?;
+        Action::Connect(input) => {
+            let name = github_name(&input, false)?;
+            gh(root, &["repo", "view", &name, "--json", "nameWithOwner"])?;
+            let url = if input.trim().starts_with("git@github.com:") {
+                format!("git@github.com:{name}.git")
+            } else {
+                format!("https://github.com/{name}.git")
+            };
+            run(root, &["remote", "add", "origin", &url], None)?;
+        }
+        Action::Create(input) => {
+            let name = github_name(&input, true)?;
+            anyhow::ensure!(
+                run(root, &["remote"], None)?.is_empty(),
+                "Ya hay un remoto. Actualiza Git."
+            );
+            gh(
+                root,
+                &[
+                    "repo",
+                    "create",
+                    &name,
+                    "--private",
+                    "--source=.",
+                    "--remote=origin",
+                ],
+            )?;
+        }
+        Action::Push(remote, branch) => {
+            let current = run(root, &["symbolic-ref", "--short", "HEAD"], None)?;
+            anyhow::ensure!(
+                String::from_utf8_lossy(&current).trim() == branch,
+                "La rama cambió. Actualiza Git."
+            );
+            let names = run(root, &["remote"], None)?;
+            anyhow::ensure!(
+                String::from_utf8_lossy(&names).lines().any(|r| r == remote),
+                "El remoto cambió. Actualiza Git."
+            );
+            let reference = format!("refs/heads/{branch}:refs/heads/{branch}");
+            run(
+                root,
+                &["push", "--set-upstream", "--", &remote, &reference],
+                None,
+            )?;
         }
     }
     let status = run(
@@ -109,10 +189,29 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
     )
     .trim()
     .to_string();
-    let remote = String::from_utf8_lossy(&run(root, &["remote"], None)?)
+    let remote: Vec<String> = String::from_utf8_lossy(&run(root, &["remote"], None)?)
         .lines()
-        .collect::<Vec<_>>()
-        .join(", ");
+        .map(str::to_owned)
+        .collect();
+    let destinations = remote
+        .iter()
+        .map(|name| {
+            let Ok(bytes) = run(root, &["remote", "get-url", "--push", "--", name], None) else {
+                return name.clone();
+            };
+            let addr = String::from_utf8_lossy(&bytes);
+            let addr = addr.trim();
+            if let Some(slug) = addr.strip_prefix("git@github.com:") {
+                return format!("github.com/{}", slug.trim_end_matches(".git"));
+            }
+            if let Ok(url) = url::Url::parse(addr)
+                && let Some(host) = url.host_str()
+            {
+                return format!("{}{}", host, url.path().trim_end_matches(".git"));
+            }
+            name.clone()
+        })
+        .collect();
     let history = if run(root, &["rev-parse", "--verify", "HEAD"], None).is_ok() {
         String::from_utf8_lossy(&run(
             root,
@@ -190,6 +289,7 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
         selected,
         history,
         remote,
+        destinations,
     })
 }
 
@@ -206,6 +306,27 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
 
+    #[test]
+    fn github_input() {
+        for valid in [
+            "https://github.com/user/project.git",
+            "git@github.com:user/project.git",
+            "user/project",
+        ] {
+            assert_eq!(github_name(valid, false).unwrap(), "user/project");
+        }
+        for invalid in [
+            "",
+            "--public",
+            "https://example.com/org/repo",
+            "user/../repo",
+            "user/r?token",
+            "project",
+        ] {
+            assert!(github_name(invalid, false).is_err());
+        }
+        assert_eq!(github_name("project", true).unwrap(), "project");
+    }
     #[test]
     fn commit_only_staged_files_and_surface_hook_errors() -> Result<()> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -240,6 +361,19 @@ mod tests {
         let modified = perform(&root, Action::Inspect("file a".into(), false))?;
         assert_eq!(modified.counts, (1, 1));
         assert!(modified.diff.contains("-one") && modified.diff.contains("+edited"));
+        let local = root.join(".git/test-remote.git");
+        run(&root, &["init", "--bare", local.to_str().unwrap()], None)?;
+        run(
+            &root,
+            &["remote", "add", "origin", local.to_str().unwrap()],
+            None,
+        )?;
+        let pushed = perform(&root, Action::Push("origin".into(), result.branch.clone()))?;
+        assert_eq!(pushed.remote, vec!["origin"]);
+        assert_eq!(
+            run(&root, &["rev-parse", "@{u}"], None)?,
+            run(&root, &["rev-parse", "HEAD"], None)?
+        );
         let hook = root.join(".git/hooks/pre-commit");
         fs::write(&hook, "#!/bin/sh\necho blocked >&2\nexit 1\n")?;
         fs::set_permissions(hook, fs::Permissions::from_mode(0o755))?;

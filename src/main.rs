@@ -52,6 +52,9 @@ struct Workspace {
     web_error: String,
     git: git::Snapshot,
     git_busy: bool,
+    publishing: bool,
+    repo_input: Entity<InputState>,
+    publish_note: String,
     git_revision: u64,
     message: Entity<InputState>,
     status: String,
@@ -125,6 +128,11 @@ impl Workspace {
             web_error: String::new(),
             git: Default::default(),
             git_busy: false,
+            publishing: false,
+            repo_input: cx.new(|cx| {
+                InputState::new(w, cx).placeholder("usuario/repositorio o URL de GitHub")
+            }),
+            publish_note: String::new(),
             git_revision: 0,
             message: cx.new(|cx| InputState::new(w, cx).placeholder("Mensaje del commit")),
             status: String::new(),
@@ -319,6 +327,20 @@ impl Workspace {
         };
         let root = self.root.clone();
         let reviewing = self.git.selected.is_some() || matches!(action, git::Action::Inspect(..));
+        let publish = match &action {
+            git::Action::Push(..) => Some("Push completado"),
+            git::Action::Connect(_) => {
+                Some("Repositorio conectado. Pulsa Push para subir los commits.")
+            }
+            git::Action::Create(_) => {
+                Some("Repositorio privado creado. Pulsa Push para subir los commits.")
+            }
+            _ => None,
+        };
+        if publish.is_some() {
+            self.publish_note = "Procesando…".into();
+        }
+        cx.notify();
         let commit = matches!(action, git::Action::Commit(_));
         let refresh = matches!(action, git::Action::Refresh | git::Action::Inspect(..));
         let task = cx
@@ -337,11 +359,19 @@ impl Workspace {
                         if commit {
                             s.message.update(cx, |input, cx| input.set_value("", w, cx))
                         }
-                        if !refresh {
+                        if let Some(note) = publish {
+                            s.publish_note = note.into();
+                            s.status = note.into();
+                        } else if !refresh {
                             s.status = "Git · Operación completada".into()
                         }
                     }
-                    Err(e) => s.status = e.to_string(),
+                    Err(e) => {
+                        s.status = e.to_string();
+                        if publish.is_some() {
+                            s.publish_note = e.to_string();
+                        }
+                    }
                 }
                 cx.notify()
             });
