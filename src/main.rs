@@ -1,0 +1,569 @@
+mod browser;
+mod editor;
+mod git;
+mod panels;
+mod terminal;
+mod views;
+use Panel::*;
+use gpui::*;
+use gpui_component::{
+    Root, Theme, ThemeMode,
+    input::{InputEvent, InputState},
+};
+use panels::{Layout, Node, Panel, Rect};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+use terminal::Session;
+
+const APP_ID: &str = "io.github.johnpaez.TerminalGPUI";
+
+fn window_options() -> WindowOptions {
+    WindowOptions {
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    }
+}
+
+struct Workspace {
+    focus: FocusHandle,
+    root: PathBuf,
+    config: PathBuf,
+    layout: Layout,
+    active: Panel,
+    zoom: Option<Panel>,
+    detached: BTreeSet<Panel>,
+    resizing: Option<(Vec<bool>, bool, Rect)>,
+    agents: BTreeMap<String, Vec<String>>,
+    terms: BTreeMap<u32, Entity<Session>>,
+    expanded: BTreeSet<PathBuf>,
+    file: Option<PathBuf>,
+    new_file: Option<Entity<InputState>>,
+    file_error: String,
+    original: String,
+    editor: Entity<InputState>,
+    address: Entity<InputState>,
+    web: Option<wry::WebView>,
+    web_visible: bool,
+    web_error: String,
+    git: git::Snapshot,
+    git_busy: bool,
+    message: Entity<InputState>,
+    status: String,
+    last_term: u32,
+}
+fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config"))
+        .join("terminal-gpui")
+}
+impl Workspace {
+    fn new(root: PathBuf, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let dir = config_dir();
+        let mut agents = BTreeMap::from([(
+            "Shell".to_owned(),
+            vec![std::env::var("SHELL").unwrap_or("/bin/bash".into())],
+        )]);
+        for (name, cmd) in [
+            ("Claude", "claude"),
+            ("Codex", "codex"),
+            ("HiveCode", "hivecode"),
+            ("OpenCode", "opencode"),
+            ("Kimi", "kimi"),
+        ] {
+            agents.insert(name.into(), vec![cmd.into()]);
+        }
+        if let Ok(bytes) = fs::read(dir.join("profiles.json"))
+            && let Ok(extra) = serde_json::from_slice::<BTreeMap<String, Vec<String>>>(&bytes)
+        {
+            agents.extend(extra.into_iter().filter(|(_, args)| !args.is_empty()));
+        }
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let id = BuildHasherDefault::<DefaultHasher>::default().hash_one(&root);
+        let config = dir.join(format!("{id:x}.json"));
+        let layout: Layout = fs::read(&config)
+            .ok()
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        let address = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("localhost:5173")
+                .default_value(layout.url.clone())
+        });
+        cx.subscribe_in(&address, w, |s, _, event, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                s.navigate(cx)
+            }
+        })
+        .detach();
+        let mut s = Self {
+            focus: cx.focus_handle(),
+            root,
+            config,
+            layout,
+            active: Term(0),
+            zoom: None,
+            detached: Default::default(),
+            resizing: None,
+            agents,
+            terms: Default::default(),
+            expanded: Default::default(),
+            file: None,
+            new_file: None,
+            file_error: String::new(),
+            original: String::new(),
+            editor: cx.new(|cx| InputState::new(w, cx).code_editor("text")),
+            address,
+            web: None,
+            web_visible: false,
+            web_error: String::new(),
+            git: Default::default(),
+            git_busy: false,
+            message: cx.new(|cx| InputState::new(w, cx).placeholder("Mensaje del commit")),
+            status: String::new(),
+            last_term: 0,
+        };
+        s.start(0, cx);
+        if let Some(term) = s.terms.get(&0) {
+            w.focus(&term.read(cx).focus)
+        }
+        s.git_action(git::Action::Refresh, w, cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_millis(20)).await;
+                if this
+                    .update(cx, |s, cx| {
+                        for session in s.terms.values() {
+                            session.update(cx, |t, cx| {
+                                if t.poll() {
+                                    cx.notify()
+                                }
+                            });
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        s
+    }
+    fn save_layout(&mut self) {
+        let result = (|| -> anyhow::Result<()> {
+            fs::create_dir_all(self.config.parent().unwrap())?;
+            let tmp = self
+                .config
+                .with_extension(format!("{}.tmp", std::process::id()));
+            fs::write(&tmp, serde_json::to_vec(&self.layout)?)?;
+            fs::rename(tmp, &self.config)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.status = e.to_string()
+        }
+    }
+    fn start(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(profile) = self.layout.profiles.get(id as usize) else {
+            return;
+        };
+        let Some(args) = self.agents.get(profile) else {
+            self.status = "Perfil ausente".into();
+            return;
+        };
+        match Session::open(&self.root, args, cx) {
+            Ok(s) => {
+                self.terms.insert(id, cx.new(|_| s));
+            }
+            Err(e) => self.status = format!("{profile} · {e}"),
+        }
+    }
+    fn activate(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if self.detached.contains(&p) {
+            self.status = "Panel en otra ventana".into();
+            cx.notify();
+            return;
+        }
+        w.focus(&self.focus);
+        if let Some(Node::Tabs { items, .. }) = self.layout.tree.group(p) {
+            for tab in items {
+                self.layout.hidden.remove(tab);
+            }
+        }
+        self.layout.tree.activate(p);
+        self.active = p;
+        if self.zoom.is_some() {
+            self.zoom = Some(p)
+        }
+        if let Term(id) = p {
+            self.last_term = id;
+            if let Some(term) = self.terms.get(&id) {
+                w.focus(&term.read(cx).focus)
+            }
+        }
+        if p == Git {
+            self.git_action(git::Action::Refresh, w, cx)
+        }
+        self.save_layout();
+        cx.notify();
+    }
+    fn toggle(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.hidden.contains(&p)
+            || self.zoom.is_some_and(|z| z != p)
+            || !matches!(self.layout.tree.group(p),Some(Node::Tabs{active,..}) if *active==p)
+        {
+            self.activate(p, w, cx)
+        } else {
+            self.minimize(p, cx)
+        }
+    }
+    fn minimize(&mut self, p: Panel, cx: &mut Context<Self>) {
+        if let Some(Node::Tabs { items, .. }) = self.layout.tree.group(p) {
+            self.layout.hidden.extend(items.iter().copied());
+        }
+        self.zoom = None;
+        self.save_layout();
+        cx.notify()
+    }
+    fn launch(&mut self, name: String, axis: Option<bool>, w: &mut Window, cx: &mut Context<Self>) {
+        let id = self.layout.profiles.len() as u32;
+        self.layout.profiles.push(name);
+        let target = if axis.is_some() || self.detached.contains(&Term(self.last_term)) {
+            self.active
+        } else {
+            Term(self.last_term)
+        };
+        self.layout.tree.add(Term(id), target, axis);
+        self.start(id, cx);
+        self.zoom = None;
+        self.activate(Term(id), w, cx);
+    }
+    fn navigate(&mut self, cx: &mut Context<Self>) {
+        match browser::address(&self.address.read(cx).value()) {
+            Ok(url) => {
+                self.web_error.clear();
+                if let Some(web) = &self.web
+                    && let Err(e) = web.load_url(&url)
+                {
+                    self.web_error = e.to_string();
+                    self.web.take();
+                    self.web_visible = false;
+                }
+                self.layout.url = url;
+                self.save_layout();
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+        cx.notify();
+    }
+    fn git_action(&mut self, action: git::Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.git_busy {
+            return;
+        }
+        self.git_busy = true;
+        let root = self.root.clone();
+        let commit = matches!(action, git::Action::Commit(_));
+        let refresh = matches!(action, git::Action::Refresh | git::Action::Inspect(..));
+        let task = cx
+            .background_executor()
+            .spawn(async move { git::perform(&root, action) });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                s.git_busy = false;
+                match result {
+                    Ok(snapshot) => {
+                        s.git = snapshot;
+                        if commit {
+                            s.message.update(cx, |input, cx| input.set_value("", w, cx))
+                        }
+                        if !refresh {
+                            s.status = "Git · Operación completada".into()
+                        }
+                    }
+                    Err(e) => s.status = e.to_string(),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    fn begin_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.new_file.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(w, cx).placeholder("Nombre o ruta del archivo"));
+            cx.subscribe_in(&input, w, |s, _, event, w, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    s.create_file(w, cx);
+                }
+            })
+            .detach();
+            self.new_file = Some(input);
+            self.file_error.clear();
+        }
+        if let Some(input) = &self.new_file {
+            input.update(cx, |input, cx| input.focus(w, cx));
+        }
+        cx.notify();
+    }
+    fn create_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = &self.new_file else { return };
+        let value = input.read(cx).value();
+        match create_empty_file(&self.root, &value) {
+            Err(err) => self.file_error = err.to_string(),
+            Ok(path) => {
+                self.new_file = None;
+                self.file_error.clear();
+                self.expanded.extend(
+                    path.ancestors()
+                        .skip(1)
+                        .take_while(|dir| *dir != self.root)
+                        .map(Path::to_owned),
+                );
+                if self.dirty(cx) {
+                    self.status =
+                        format!("Creado {value}. Guarda los cambios del editor para abrirlo.");
+                    w.focus(&self.focus);
+                } else {
+                    self.open_file(path, w, cx);
+                }
+                self.git_action(git::Action::Refresh, w, cx);
+            }
+        }
+        cx.notify();
+    }
+    fn dirty(&self, cx: &App) -> bool {
+        self.file.is_some() && self.editor.read(cx).value().as_ref() != self.original
+    }
+    fn open_file(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dirty(cx) {
+            self.status =
+                "Guarda el archivo abierto o descarta sus cambios antes de continuar".into();
+            cx.notify();
+            return;
+        }
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let len = bytes.len();
+                match String::from_utf8(bytes) {
+                    Ok(text) if !text.contains('\0') && len <= 2_000_000 => {
+                        let language = editor::language(&path);
+                        let tab = editor::indentation(language, &text);
+                        let wrap = matches!(
+                            language,
+                            gpui_component::highlighter::Language::Plain
+                                | gpui_component::highlighter::Language::Markdown
+                        );
+                        // Each document owns its parser, selection and undo history.
+                        self.editor = cx.new(|cx| {
+                            InputState::new(w, cx)
+                                .code_editor(language)
+                                .tab_size(tab)
+                                .soft_wrap(wrap)
+                                .default_value(text.clone())
+                        });
+                        self.original = text;
+                        self.file = Some(path);
+                        self.status.clear();
+                        self.activate(Editor, w, cx);
+                        if !self.detached.contains(&Editor) && !self.detached.contains(&Files) {
+                            self.editor.update(cx, |editor, cx| editor.focus(w, cx));
+                        }
+                    }
+                    _ => {
+                        self.status = format!(
+                            "{} · {len} bytes · vista binaria o archivo grande",
+                            path.display()
+                        )
+                    }
+                }
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+        cx.notify()
+    }
+    fn save_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = &self.file {
+            let value = editor::for_disk(&self.original, self.editor.read(cx).value().to_string());
+            if fs::read_to_string(file).as_ref().ok() != Some(&self.original) {
+                self.status =
+                    "El archivo cambió en disco. Copia tus cambios antes de recargar.".into()
+            } else {
+                match fs::write(file, &value) {
+                    Ok(()) => {
+                        if self.editor.read(cx).value().as_ref() != value {
+                            self.editor
+                                .update(cx, |editor, cx| editor.set_value(value.clone(), w, cx));
+                        }
+                        self.original = value;
+                        self.status = "Guardado".into();
+                        self.git_action(git::Action::Refresh, w, cx)
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+            cx.notify()
+        }
+    }
+}
+fn create_empty_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    use std::path::Component;
+    let relative = Path::new(name);
+    anyhow::ensure!(
+        !name.trim().is_empty()
+            && !name.ends_with('/')
+            && !name.ends_with("/.")
+            && relative
+                .components()
+                .all(|part| matches!(part,Component::Normal(s) if s!=".git")),
+        "Escribe un nombre o una ruta relativa al proyecto"
+    );
+    let parent = root.join(relative.parent().unwrap_or(Path::new("")));
+    let parent = parent
+        .canonicalize()
+        .map_err(|_| anyhow::anyhow!("La carpeta de destino debe existir"))?;
+    let inside = parent
+        .strip_prefix(root)
+        .map_err(|_| anyhow::anyhow!("La carpeta debe estar dentro del proyecto"))?;
+    anyhow::ensure!(
+        !inside.components().any(|part| part.as_os_str() == ".git"),
+        "Elige una carpeta del proyecto fuera de .git"
+    );
+    let path = parent.join(
+        relative
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("Falta el nombre del archivo"))?,
+    );
+    match fs::File::create_new(&path) {
+        Ok(_) => Ok(path),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            anyhow::bail!("El archivo ya existe")
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn main() {
+    let root = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap())
+        .canonicalize()
+        .expect("Carpeta inválida");
+    assert!(root.is_dir(), "Elige una carpeta");
+    // Set the backends before GTK or GPUI starts worker threads.
+    unsafe {
+        if let Some(v) = std::env::var_os("WAYLAND_DISPLAY") {
+            std::env::set_var("TERMINAL_ORIGINAL_WAYLAND", v);
+        }
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+    let gtk_ready = gtk::init().is_ok();
+    Application::new()
+        .with_assets(gpui_component_assets::Assets)
+        .run(move |cx| {
+            gpui_component::init(cx);
+            editor::init();
+            Theme::change(ThemeMode::Dark, None, cx);
+            if gtk_ready {
+                cx.spawn(async move |_| {
+                    loop {
+                        for _ in 0..32 {
+                            if !gtk::events_pending() {
+                                break;
+                            }
+                            gtk::main_iteration_do(false);
+                        }
+                        Timer::after(Duration::from_millis(12)).await;
+                    }
+                })
+                .detach();
+            }
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1320.), px(820.)),
+                        cx,
+                    ))),
+                    ..window_options()
+                },
+                |w, cx| {
+                    w.set_window_title(&format!("Terminal · {}", root.display()));
+                    let workspace = cx.new(|cx| Workspace::new(root, w, cx));
+                    let handle = workspace.downgrade();
+                    w.on_window_should_close(cx, move |_, cx| {
+                        handle
+                            .update(cx, |s, cx| {
+                                if s.dirty(cx) {
+                                    s.status =
+                                        "Guarda o descarta los cambios antes de cerrar".into();
+                                    cx.notify();
+                                    return false;
+                                }
+                                if !s.detached.is_empty() {
+                                    s.status =
+                                        "Cierra las ventanas de paneles antes de salir".into();
+                                    cx.notify();
+                                    return false;
+                                }
+                                s.web.take();
+                                s.save_layout();
+                                true
+                            })
+                            .unwrap_or(true)
+                    });
+                    cx.new(|cx| Root::new(workspace, w, cx))
+                },
+            )
+            .unwrap();
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::create_empty_file;
+    use std::{fs, path::PathBuf};
+    #[test]
+    fn creates_files_only_in_project_and_preserves_existing_content() -> anyhow::Result<()> {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("files-{}", std::process::id()));
+        let project = base.join("project");
+        fs::create_dir_all(project.join("src"))?;
+        std::os::unix::fs::symlink(&base, project.join("outside"))?;
+        let file = create_empty_file(&project, "src/mi archivo.rs")?;
+        assert_eq!(fs::metadata(&file)?.len(), 0);
+        fs::write(&file, "original")?;
+        for name in [
+            "",
+            "src/mi archivo.rs",
+            "../escape",
+            "outside/escape",
+            "missing/new",
+            "src/",
+            ".git/config",
+            "/absolute",
+        ] {
+            assert!(create_empty_file(&project, name).is_err(), "{name}");
+        }
+        assert_eq!(fs::read_to_string(file)?, "original");
+        assert!(create_empty_file(&project, ".env")?.is_file());
+        fs::remove_dir_all(base)?;
+        Ok(())
+    }
+}
