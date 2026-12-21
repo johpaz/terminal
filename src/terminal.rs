@@ -55,6 +55,16 @@ fn copy_text(text: String, cx: &mut App) {
     .detach();
 }
 
+// Root normally uses Tab to move widget focus. Only override it inside a PTY.
+actions!(terminal, [SendTab, SendBackTab]);
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", SendTab, Some("TerminalSession")),
+        KeyBinding::new("shift-tab", SendBackTab, Some("TerminalSession")),
+    ]);
+}
+
 struct SizeGrid(usize, usize);
 impl Dimensions for SizeGrid {
     fn columns(&self) -> usize {
@@ -262,6 +272,14 @@ impl Session {
         self.links.dirty |= changed;
         changed
     }
+    fn send_input(&mut self, data: Vec<u8>, cx: &mut Context<Self>) {
+        self.term.scroll_display(Scroll::Bottom);
+        self.links.dirty = true;
+        self.term.selection = None;
+        let _ = self.tx.send(data);
+        cx.stop_propagation();
+        cx.notify();
+    }
     pub fn paste(&mut self, value: &str) {
         let safe = value.replace('\x1b', "");
         let data = if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
@@ -401,6 +419,11 @@ impl Render for Session {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
+            .key_context("TerminalSession")
+            .on_action(cx.listener(|s, _: &SendTab, _, cx| s.send_input(vec![b'\t'], cx)))
+            .on_action(
+                cx.listener(|s, _: &SendBackTab, _, cx| s.send_input(b"\x1b[Z".to_vec(), cx)),
+            )
             .cursor(if self.hovering {
                 CursorStyle::PointingHand
             } else {
@@ -422,10 +445,8 @@ impl Render for Session {
                 } else if let Some(data) =
                     modified_key(k).or_else(|| keystroke_to_bytes(k, *s.term.mode()))
                 {
-                    s.term.scroll_display(Scroll::Bottom);
-                    s.links.dirty = true;
-                    s.term.selection = None;
-                    let _ = s.tx.send(data);
+                    s.send_input(data, cx);
+                    return;
                 }
                 cx.notify();
             }))

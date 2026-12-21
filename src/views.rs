@@ -1,4 +1,5 @@
 use super::*;
+mod review;
 use gpui_component::{Icon, IconName, input::Input};
 use panels::Region;
 use std::sync::{Arc, LazyLock};
@@ -290,7 +291,7 @@ impl Workspace {
         }
         let body = match p {
             Files => self.files(cx).into_any_element(),
-            Git => self.git_view(cx).into_any_element(),
+            Git => self.git_view(r.w, floating, cx).into_any_element(),
             Browser => self.browser_view(r, w, cx).into_any_element(),
             Editor => self.edit_view(cx).into_any_element(),
             Term(id) => {
@@ -630,23 +631,31 @@ impl Workspace {
         }
         panel.child(div().flex_1().min_h_0().child(list))
     }
-    fn git_view(&self, cx: &mut Context<Self>) -> Div {
+    fn git_view(&self, width: f32, floating: bool, cx: &mut Context<Self>) -> Div {
         let git = &self.git;
+        if let Some((path, staged)) = &git.selected {
+            return self.git_review(path, *staged, width, floating, cx);
+        }
+        let count = git
+            .changes
+            .iter()
+            .filter(|(state, _)| git::in_group(state, true))
+            .count();
         let mut panel = div()
             .size_full()
             .flex()
             .flex_col()
             .p_2()
-            .gap_1()
+            .gap_2()
             .overflow_hidden()
             .child(
                 row()
                     .child(
                         div()
                             .flex_1()
-                            .truncate()
                             .text_color(rgb(MINT))
-                            .child(format!("Control de cambios · {}", git.branch)),
+                            .truncate()
+                            .child(format!("Cambios · {}", git.branch)),
                     )
                     .child(
                         button(
@@ -666,47 +675,35 @@ impl Workspace {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(rgb(MUTED))
                     .truncate()
+                    .text_color(rgb(MUTED))
                     .child(format!(
                         "{}  ·  {}",
                         if git.remote.is_empty() {
-                            "Sin remoto"
+                            "Solo local"
                         } else {
                             &git.remote
                         },
-                        if git.history.is_empty() {
-                            "Sin commits"
-                        } else {
-                            "Con historial"
-                        }
+                        git.history
+                            .first()
+                            .map(String::as_str)
+                            .unwrap_or("Sin commits")
                     )),
-            )
-            .child(Input::new(&self.message));
-        let count = git
-            .changes
-            .iter()
-            .filter(|(state, _)| git::in_group(state, true))
-            .count();
-        let mut actions = row().child(
-            button("commit", format!("Commit ({count})"), count > 0).on_click(cx.listener(
-                |s, _, w, cx| {
-                    s.git_action(
-                        git::Action::Commit(s.message.read(cx).value().to_string()),
-                        w,
-                        cx,
-                    )
-                },
-            )),
-        );
-        if !git.remote.is_empty() {
-            actions = actions.child(
-                button("push", "Push", false)
-                    .on_click(cx.listener(|s, _, w, cx| s.git_action(git::Action::Push, w, cx))),
+            );
+        if !git.changes.is_empty() {
+            panel = panel.child(
+                div()
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .p_2()
+                    .bg(rgb(STRIP))
+                    .child(if count == 0 {
+                        "Revisa un archivo y pulsa + para incluirlo en el commit."
+                    } else {
+                        "Solo los archivos preparados se incluirán en el commit."
+                    }),
             );
         }
-        panel = panel
-            .child(actions.child(div().text_color(rgb(MUTED)).child("+ Preparar   − Retirar")));
         let mut list = div().id("changes").flex_1().min_h_0().overflow_y_scroll();
         if git.changes.is_empty() && !git.branch.is_empty() {
             list = list.child(div().py_2().child("Sin cambios pendientes"));
@@ -722,19 +719,24 @@ impl Workspace {
                 continue;
             }
             let title = if staged { "Preparados" } else { "Sin preparar" };
-            list = list.child(
+            let mut group = row().py_1().child(
                 div()
-                    .py_1()
+                    .flex_1()
                     .text_color(rgb(MUTED))
                     .child(format!("{title} ({})", files.len())),
             );
+            if !staged && files.len() > 1 {
+                let paths: Vec<_> = files.iter().map(|(_, (_, path))| path.clone()).collect();
+                group = group.child(button("stage-all", "Preparar todos", false).on_click(
+                    cx.listener(move |s, _, w, cx| {
+                        s.git_action(git::Action::StageAll(paths.clone()), w, cx)
+                    }),
+                ));
+            }
+            list = list.child(group);
             for (i, (state, path)) in files {
                 let file = path.clone();
                 let inspect = path.clone();
-                let active = git
-                    .selected
-                    .as_ref()
-                    .is_some_and(|(p, g)| p == path && *g == staged);
                 let code = state.as_bytes()[usize::from(!staged)];
                 let (label, color) = match code {
                     b'?' | b'A' => ("Nuevo", MINT),
@@ -777,10 +779,11 @@ impl Workspace {
                                 .px_1()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .bg(rgb(if active { 0x304459 } else { SURFACE }))
+                                .bg(rgb(SURFACE))
                                 .hover(|d| d.bg(rgb(0x344155)))
                                 .child(div().text_color(rgb(color)).child(label.to_owned()))
-                                .child(div().truncate().child(path.display().to_string()))
+                                .child(div().flex_1().truncate().child(path.display().to_string()))
+                                .child(div().text_color(rgb(0x89bfff)).child("Ver ›"))
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     s.git_action(
                                         git::Action::Inspect(inspect.clone(), staged),
@@ -793,64 +796,44 @@ impl Workspace {
             }
         }
         panel = panel.child(list);
-        if let Some((path, staged)) = &git.selected {
-            let mut diff = div()
-                .id(SharedString::from(format!(
-                    "diff-{staged}-{}",
-                    path.display()
-                )))
-                .flex_1()
-                .min_h_0()
-                .overflow_scroll()
-                .bg(rgb(BASE))
-                .font_family(terminal::FONT_FAMILY)
-                .text_size(px(12.))
-                .p_1();
-            for line in git.diff.lines().take(500) {
-                let color = match line.as_bytes().first() {
-                    Some(b'+') => MINT,
-                    Some(b'-') => 0xff9090,
-                    Some(b'@') => 0x80caff,
-                    _ => TEXT,
-                };
-                diff = diff.child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(rgb(color))
-                        .child(line.to_owned()),
-                );
-            }
-            if git.diff.lines().count() > 500 {
-                diff = diff.child("Vista limitada a 500 líneas");
-            }
-            panel = panel
-                .child(
-                    row()
-                        .child(div().flex_1().truncate().child(path.display().to_string()))
-                        .child(button("close-diff", "Cerrar", false).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.git.selected = None;
-                                cx.notify();
-                            },
-                        ))),
-                )
-                .child(diff);
-        } else if !git.history.is_empty() {
-            let mut history = div().id("history").max_h(px(126.)).overflow_y_scroll();
+        if !git.history.is_empty() {
+            let mut history = div().id("history").max_h(px(92.)).overflow_y_scroll();
             for entry in &git.history {
                 history = history.child(div().truncate().child(entry.clone()));
             }
             panel = panel
                 .child(div().text_color(rgb(MUTED)).child("Historial reciente"))
                 .child(history);
+        }
+        let mut actions = row();
+        if count > 0 {
+            actions = actions.child(
+                button("commit", format!("Crear commit ({count})"), true).on_click(cx.listener(
+                    |s, _, w, cx| {
+                        s.git_action(
+                            git::Action::Commit(s.message.read(cx).value().to_string()),
+                            w,
+                            cx,
+                        )
+                    },
+                )),
+            );
         } else {
-            panel = panel.child(
+            actions = actions.child(
                 div()
+                    .flex_1()
+                    .truncate()
                     .text_color(rgb(MUTED))
-                    .child("Haz clic en un archivo para ver los cambios."),
+                    .child("Sin archivos preparados"),
             );
         }
-        panel
+        if !git.remote.is_empty() {
+            actions = actions.child(
+                button("push", "Push", false)
+                    .on_click(cx.listener(|s, _, w, cx| s.git_action(git::Action::Push, w, cx))),
+            );
+        }
+        panel.child(Input::new(&self.message)).child(actions)
     }
 }
 fn collect(

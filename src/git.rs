@@ -4,11 +4,12 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Snapshot {
     pub branch: String,
     pub changes: Vec<(String, PathBuf)>,
     pub diff: String,
+    pub counts: (usize, usize),
     pub selected: Option<(PathBuf, bool)>,
     pub history: Vec<String>,
     pub remote: String,
@@ -17,6 +18,7 @@ pub enum Action {
     Refresh,
     Inspect(PathBuf, bool),
     Stage(PathBuf),
+    StageAll(Vec<PathBuf>),
     Unstage(PathBuf),
     Commit(String),
     Push,
@@ -52,6 +54,20 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
     match action {
         Action::Inspect(p, staged) => selected = Some((p, staged)),
         Action::Refresh => {}
+        Action::StageAll(paths) => {
+            anyhow::ensure!(!paths.is_empty(), "No hay cambios que preparar");
+            let out = Command::new("git")
+                .current_dir(root)
+                .args(["--literal-pathspecs", "add", "--"])
+                .args(paths)
+                .stdin(Stdio::null())
+                .output()?;
+            anyhow::ensure!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
         Action::Stage(p) => {
             run(root, &["add"], Some(&p))?;
             selected = Some((p, true));
@@ -110,6 +126,7 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
         Vec::new()
     };
     let mut diff = String::new();
+    let mut counts = (0, 0);
     if let Some((path, staged)) = &selected {
         let state = changes
             .iter()
@@ -129,13 +146,35 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
                 args.extend(["--no-index", "/dev/null"]);
             }
             let bytes = run(root, &args, Some(path))?;
-            diff = String::from_utf8_lossy(&bytes)
-                .lines()
-                .skip_while(|l| l.starts_with("diff --git ") || l.starts_with("index "))
-                .take(501)
-                .map(|line| line.chars().take(500).collect::<String>())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let raw = String::from_utf8_lossy(&bytes);
+            let mut lines = raw.lines().skip_while(|line| !line.starts_with("@@ "));
+            if let Some(first) = lines.next() {
+                for line in std::iter::once(first).chain(lines) {
+                    match line.as_bytes().first() {
+                        Some(b'+') => counts.0 += 1,
+                        Some(b'-') => counts.1 += 1,
+                        _ => {}
+                    }
+                }
+                diff = raw
+                    .lines()
+                    .skip_while(|line| !line.starts_with("@@ "))
+                    .take(501)
+                    .map(|line| {
+                        let mut chars = line.chars();
+                        let mut text = chars.by_ref().take(500).collect::<String>();
+                        if chars.next().is_some() {
+                            text.push('…');
+                        }
+                        text
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            } else if raw.contains("Binary files") || bytes.contains(&0) {
+                diff = "Archivo binario · Sin vista de texto".into();
+            } else if raw.contains("old mode") {
+                diff = "Cambio de permisos del archivo".into();
+            }
             if diff.is_empty() {
                 diff = "Archivo vacío o sin diferencias de texto".into();
             }
@@ -147,6 +186,7 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
         branch,
         changes,
         diff,
+        counts,
         selected,
         history,
         remote,
@@ -198,11 +238,17 @@ mod tests {
         assert!(result.history[0].ends_with("test"));
         fs::write(root.join("file a"), "edited")?;
         let modified = perform(&root, Action::Inspect("file a".into(), false))?;
+        assert_eq!(modified.counts, (1, 1));
         assert!(modified.diff.contains("-one") && modified.diff.contains("+edited"));
         let hook = root.join(".git/hooks/pre-commit");
         fs::write(&hook, "#!/bin/sh\necho blocked >&2\nexit 1\n")?;
         fs::set_permissions(hook, fs::Permissions::from_mode(0o755))?;
-        perform(&root, Action::Stage("other".into()))?;
+        let all = perform(
+            &root,
+            Action::StageAll(modified.changes.into_iter().map(|(_, p)| p).collect()),
+        )?;
+        assert_eq!(all.changes.len(), 2);
+        assert!(all.changes.iter().all(|(state, _)| in_group(state, true)));
         assert!(
             perform(&root, Action::Commit("blocked".into()))
                 .err()

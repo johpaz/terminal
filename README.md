@@ -21,7 +21,8 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 - **×** termina una sesión. Los botones superiores abren procesos independientes en la carpeta del proyecto. Los agentes usan la configuración y autenticación de sus propias CLI.
 - Pulsa **+ Nuevo archivo** en **Archivos**, escribe un nombre o una ruta como `src/ejemplo.rs` y pulsa **Enter**. La carpeta debe existir. Si el editor tiene cambios pendientes, el archivo se crea y la edición actual sigue abierta.
 - En **Archivos**, la flecha inserta la ruta en la última terminal seleccionada. El editor abre un archivo de texto a la vez y admite hasta 2 MB.
-- En **Git**, pulsa **Actualizar** después de cambios externos. **+** prepara el archivo y **−** lo retira del índice. **Commit** incluye el índice de Git completo. Haz clic en un archivo para comparar sus cambios, incluso antes del primer commit. La vista muestra hasta 500 líneas de 500 caracteres cada una. Al cerrar la comparación se muestran los últimos 20 commits de la rama. **Push** aparece si hay un remoto configurado y se ejecuta por separado.
+- **Git** se actualiza cada tres segundos cuando está visible. Pulsa **Ver ›** para revisar las líneas añadidas y eliminadas. **Ampliar** muestra la comparación en dos columnas si hay espacio. Pulsa **‹ Cambios** para volver a la lista. La vista muestra hasta 500 líneas de 500 caracteres cada una.
+- **+** prepara un archivo y **−** lo retira del índice. **Preparar todos** incluye los archivos nuevos y modificados de la lista, también las eliminaciones. Revisa los archivos antes de usarlo. **Crear commit** incluye el índice completo del repositorio. **Push** se ejecuta por separado si hay un remoto configurado.
 - En **Navegador**, escribe una URL o pulsa uno de los puertos para abrir un servidor que ya esté ejecutándose.
 
 | Atajo | Acción |
@@ -32,6 +33,7 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 | Ctrl+Mayús+Enter | Maximizar o restaurar |
 | Ctrl+Mayús+D | Dividir con una shell |
 | Ctrl+Mayús+T | Nueva shell |
+| Tab y Mayús+Tab | Navegar hacia delante y atrás en HiveCode y otras aplicaciones de terminal con el foco activo |
 | Ctrl+Tab | Siguiente pestaña del grupo |
 | Ctrl+C | Copiar selección o interrumpir el proceso si no hay selección |
 | Ctrl+Mayús+C | Copiar selección |

@@ -52,6 +52,7 @@ struct Workspace {
     web_error: String,
     git: git::Snapshot,
     git_busy: bool,
+    git_revision: u64,
     message: Entity<InputState>,
     status: String,
     last_term: u32,
@@ -124,6 +125,7 @@ impl Workspace {
             web_error: String::new(),
             git: Default::default(),
             git_busy: false,
+            git_revision: 0,
             message: cx.new(|cx| InputState::new(w, cx).placeholder("Mensaje del commit")),
             status: String::new(),
             last_term: 0,
@@ -133,6 +135,49 @@ impl Workspace {
             w.focus(&term.read(cx).focus)
         }
         s.git_action(git::Action::Refresh, w, cx);
+        // Background refresh never blocks a user action or overwrites a newer snapshot.
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_secs(3)).await;
+                let Ok(job) = this.update(cx, |s, cx| {
+                    if s.git_busy
+                        || s.git.branch.is_empty()
+                        || (!s.detached.contains(&Git)
+                            && (s.layout.hidden.contains(&Git)
+                                || !matches!(
+                                    s.layout.tree.group(Git),
+                                    Some(Node::Tabs { active: Git, .. })
+                                )))
+                    {
+                        return None;
+                    }
+                    let revision = s.git_revision;
+                    let root = s.root.clone();
+                    let action = match s.git.selected.clone() {
+                        Some((file, staged)) => git::Action::Inspect(file, staged),
+                        None => git::Action::Refresh,
+                    };
+                    Some((
+                        revision,
+                        cx.background_executor()
+                            .spawn(async move { git::perform(&root, action) }),
+                    ))
+                }) else {
+                    break;
+                };
+                if let Some((revision, job)) = job
+                    && let Ok(snapshot) = job.await
+                {
+                    let _ = this.update(cx, |s, cx| {
+                        if revision == s.git_revision && !s.git_busy && snapshot != s.git {
+                            s.git = snapshot;
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             loop {
                 Timer::after(Duration::from_millis(20)).await;
@@ -266,8 +311,14 @@ impl Workspace {
         if self.git_busy {
             return;
         }
+        self.git_revision += 1;
         self.git_busy = true;
+        let action = match (action, self.git.selected.clone()) {
+            (git::Action::Refresh, Some((file, staged))) => git::Action::Inspect(file, staged),
+            (other, _) => other,
+        };
         let root = self.root.clone();
+        let reviewing = self.git.selected.is_some() || matches!(action, git::Action::Inspect(..));
         let commit = matches!(action, git::Action::Commit(_));
         let refresh = matches!(action, git::Action::Refresh | git::Action::Inspect(..));
         let task = cx
@@ -280,6 +331,9 @@ impl Workspace {
                 match result {
                     Ok(snapshot) => {
                         s.git = snapshot;
+                        if !reviewing {
+                            s.git.selected = None;
+                        }
                         if commit {
                             s.message.update(cx, |input, cx| input.set_value("", w, cx))
                         }
@@ -470,6 +524,7 @@ fn main() {
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
+            terminal::init(cx);
             editor::init();
             Theme::change(ThemeMode::Dark, None, cx);
             if gtk_ready {
