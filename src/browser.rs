@@ -1,5 +1,5 @@
 use crate::panels::Rect;
-use raw_window_handle::{
+use wry::raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
 };
 use wry::{

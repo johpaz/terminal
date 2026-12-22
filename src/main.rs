@@ -54,6 +54,9 @@ struct Workspace {
     git_busy: bool,
     publishing: bool,
     repo_input: Entity<InputState>,
+    lookup: git::Lookup,
+    lookup_id: u64,
+    visibility: git::Visibility,
     publish_note: String,
     git_revision: u64,
     message: Entity<InputState>,
@@ -105,6 +108,17 @@ impl Workspace {
             }
         })
         .detach();
+        let repo_input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("Nombre o URL de GitHub")
+                .default_value(git::suggestion(&root))
+        });
+        cx.subscribe(&repo_input, |s, _, event, cx| {
+            if s.publishing && matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                s.check_repo(cx);
+            }
+        })
+        .detach();
         let mut s = Self {
             focus: cx.focus_handle(),
             root,
@@ -129,9 +143,10 @@ impl Workspace {
             git: Default::default(),
             git_busy: false,
             publishing: false,
-            repo_input: cx.new(|cx| {
-                InputState::new(w, cx).placeholder("usuario/repositorio o URL de GitHub")
-            }),
+            repo_input,
+            lookup: git::Lookup::Checking,
+            lookup_id: 0,
+            visibility: Default::default(),
             publish_note: String::new(),
             git_revision: 0,
             message: cx.new(|cx| InputState::new(w, cx).placeholder("Mensaje del commit")),
@@ -315,6 +330,41 @@ impl Workspace {
         }
         cx.notify();
     }
+    fn check_repo(&mut self, cx: &mut Context<Self>) {
+        self.lookup_id += 1;
+        self.visibility = Default::default();
+        self.publish_note.clear();
+        self.lookup = git::Lookup::Checking;
+        cx.notify();
+        if !self.git.remote.is_empty() {
+            return;
+        }
+        let id = self.lookup_id;
+        let input = self.repo_input.read(cx).value().to_string();
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_millis(450)).await;
+            if !this
+                .read_with(cx, |s, _| {
+                    s.lookup_id == id && s.publishing && s.git.remote.is_empty()
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { git::lookup(&root, &input) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if s.lookup_id == id {
+                    s.lookup = result.unwrap_or_else(|e| git::Lookup::Error(e.to_string()));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
     fn git_action(&mut self, action: git::Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.git_busy {
             return;
@@ -332,8 +382,8 @@ impl Workspace {
             git::Action::Connect(_) => {
                 Some("Repositorio conectado. Pulsa Push para subir los commits.")
             }
-            git::Action::Create(_) => {
-                Some("Repositorio privado creado. Pulsa Push para subir los commits.")
+            git::Action::Create(..) => {
+                Some("Repositorio creado. Pulsa Push para subir los commits.")
             }
             _ => None,
         };

@@ -674,18 +674,129 @@ impl Workspace {
                     ),
             );
         if git.remote.is_empty() {
-            panel=panel.child("Conectar con GitHub")
-              .child(div().text_color(rgb(MUTED)).child("Para conectar un repositorio existente, pega su URL o escribe usuario/repositorio. Para crear uno privado, escribe el nombre nuevo."))
-              .child(Input::new(&self.repo_input))
-              .child(row().child(button("connect","Conectar existente",true).on_click(cx.listener(|s,_,w,cx|{
-                  let name=s.repo_input.read(cx).value().to_string();
-                  s.git_action(git::Action::Connect(name),w,cx);
-              }))))
-              .child(row().child(button("new-repo","Crear repositorio privado",false).on_click(cx.listener(|s,_,w,cx|{
-                  let name=s.repo_input.read(cx).value().to_string();
-                  s.git_action(git::Action::Create(name),w,cx);
-              }))))
-              .child(div().text_color(rgb(MUTED)).child("El código se sube al confirmar Push en el siguiente paso."));
+            panel = panel
+                .child("Repositorio de GitHub")
+                .child(Input::new(&self.repo_input))
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("Escribe un nombre o pega la URL de un repositorio existente."),
+                );
+            match &self.lookup {
+                git::Lookup::Checking => panel = panel.child("Consultando GitHub…"),
+                git::Lookup::Error(error) => {
+                    panel = panel
+                        .child(div().text_color(rgb(0xffce82)).child(error.clone()))
+                        .child(
+                            row().child(
+                                button("retry-github", "Volver a comprobar", false)
+                                    .on_click(cx.listener(|s, _, _, cx| s.check_repo(cx))),
+                            ),
+                        );
+                }
+                git::Lookup::Found { name, visibility } => {
+                    let slug = name.clone();
+                    let input = if self
+                        .repo_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .starts_with("git@github.com:")
+                    {
+                        format!("git@github.com:{name}.git")
+                    } else {
+                        name.clone()
+                    };
+                    panel = panel
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(STRIP))
+                                .child(div().text_color(rgb(MINT)).child(name.clone()))
+                                .child(format!("Repositorio existente · {visibility}")),
+                        )
+                        .child(
+                            row()
+                                .child(button("connect", "Conectar", true).on_click(cx.listener(
+                                    move |s, _, w, cx| {
+                                        s.git_action(git::Action::Connect(input.clone()), w, cx);
+                                    },
+                                )))
+                                .child(button("view-repo", "Ver en GitHub", false).on_click(
+                                    move |_, _, cx| {
+                                        cx.open_url(&format!("https://github.com/{slug}"))
+                                    },
+                                )),
+                        );
+                }
+                git::Lookup::Missing(name) => {
+                    let full = name.clone();
+                    let mut choices = row();
+                    for visibility in [git::Visibility::Private, git::Visibility::Public] {
+                        choices = choices.child(
+                            button(
+                                visibility.label(),
+                                visibility.label(),
+                                self.visibility == visibility,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.visibility = visibility;
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    let public = self.visibility == git::Visibility::Public;
+                    panel = panel
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(STRIP))
+                                .child(div().text_color(rgb(MUTED)).child("Nuevo repositorio"))
+                                .child(div().text_color(rgb(MINT)).child(name.clone())),
+                        )
+                        .child(choices)
+                        .child(
+                            div()
+                                .text_color(rgb(if public { 0xffce82 } else { MUTED }))
+                                .child(if public {
+                                    "Cualquier persona podrá ver el código que subas."
+                                } else {
+                                    "Solo las personas con acceso podrán ver el código."
+                                }),
+                        )
+                        .child(
+                            row().child(
+                                button(
+                                    "new-repo",
+                                    if public {
+                                        "Crear repositorio público"
+                                    } else {
+                                        "Crear repositorio privado"
+                                    },
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, w, cx| {
+                                        s.git_action(
+                                            git::Action::Create(full.clone(), s.visibility),
+                                            w,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
+                        );
+                }
+            }
+            panel = panel.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child("El código se sube al confirmar Push en el siguiente paso."),
+            );
         } else if git.history.is_empty() || git.branch == "HEAD" {
             panel = panel.child("Necesitas una rama con al menos un commit para hacer Push.");
         } else {
@@ -758,7 +869,7 @@ impl Workspace {
                         |s, _, _, cx| {
                             s.publish_note.clear();
                             s.publishing = true;
-                            cx.notify();
+                            s.check_repo(cx);
                         },
                     )))
                     .child(

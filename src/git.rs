@@ -23,7 +23,7 @@ pub enum Action {
     Unstage(PathBuf),
     Commit(String),
     Connect(String),
-    Create(String),
+    Create(String, Visibility),
     Push(String, String),
 }
 fn run(root: &Path, args: &[&str], path: Option<&Path>) -> Result<Vec<u8>> {
@@ -65,14 +65,97 @@ fn github_name(input: &str, create: bool) -> Result<String> {
     );
     Ok(name.to_owned())
 }
-fn gh(root: &Path, args: &[&str]) -> Result<()> {
-    let out = Command::new("gh")
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Visibility {
+    #[default]
+    Private,
+    Public,
+}
+impl Visibility {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Private => "Privado",
+            Self::Public => "Público",
+        }
+    }
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Private => "--private",
+            Self::Public => "--public",
+        }
+    }
+}
+pub enum Lookup {
+    Checking,
+    Found { name: String, visibility: String },
+    Missing(String),
+    Error(String),
+}
+pub fn suggestion(root: &Path) -> String {
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let normalized: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(100)
+        .collect();
+    normalized
+        .trim_matches('-')
+        .trim_end_matches(".git")
+        .to_owned()
+}
+fn gh_output(root: &Path, args: &[&str]) -> Result<std::process::Output> {
+    Ok(Command::new("gh")
         .current_dir(root)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .args(args)
         .stdin(Stdio::null())
-        .output()?;
+        .output()?)
+}
+pub fn lookup(root: &Path, input: &str) -> Result<Lookup> {
+    let name = github_name(input, true)?;
+    let simple = !name.contains('/');
+    let full = if simple {
+        let user = gh_output(root, &["api", "user", "--jq", ".login"])?;
+        anyhow::ensure!(
+            user.status.success(),
+            "No se pudo consultar la cuenta. Revisa la conexión y gh auth status."
+        );
+        let login = String::from_utf8(user.stdout)?;
+        github_name(&format!("{}/{}", login.trim(), name), false)?
+    } else {
+        name
+    };
+    let out = gh_output(root, &["api", &format!("repos/{full}")])?;
+    if !out.status.success() {
+        if String::from_utf8_lossy(&out.stderr).contains("HTTP 404") {
+            if simple {
+                return Ok(Lookup::Missing(full));
+            }
+            anyhow::bail!(
+                "No se encontró {full} o falta acceso. Para crear uno en tu cuenta escribe solo el nombre."
+            );
+        }
+        anyhow::bail!("No se pudo verificar el repositorio. Revisa tu conexión y gh auth status.");
+    }
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let name = github_name(value["full_name"].as_str().unwrap_or_default(), false)?;
+    let visibility = match value["visibility"].as_str() {
+        Some("public") => "Público",
+        Some("private") => "Privado",
+        _ => "Interno",
+    }
+    .to_owned();
+    Ok(Lookup::Found { name, visibility })
+}
+fn gh(root: &Path, args: &[&str]) -> Result<()> {
+    let out = gh_output(root, args)?;
     anyhow::ensure!(
         out.status.success(),
         "GitHub · {}",
@@ -131,7 +214,7 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
             };
             run(root, &["remote", "add", "origin", &url], None)?;
         }
-        Action::Create(input) => {
+        Action::Create(input, visibility) => {
             let name = github_name(&input, true)?;
             anyhow::ensure!(
                 run(root, &["remote"], None)?.is_empty(),
@@ -143,7 +226,7 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
                     "repo",
                     "create",
                     &name,
-                    "--private",
+                    visibility.flag(),
                     "--source=.",
                     "--remote=origin",
                 ],
@@ -306,6 +389,13 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
 
+    #[test]
+    fn repo_defaults() {
+        assert_eq!(suggestion(Path::new("/project/mi proyecto")), "mi-proyecto");
+        assert_eq!(suggestion(Path::new("/apps/terminal")), "terminal");
+        assert_eq!(Visibility::default().flag(), "--private");
+        assert_eq!(Visibility::Public.flag(), "--public");
+    }
     #[test]
     fn github_input() {
         for valid in [
