@@ -1148,7 +1148,8 @@ impl Render for Workspace {
         }
         let mut top = row()
             .id("toolbar")
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .overflow_x_scroll()
             .h(px(44.))
             .px_2()
@@ -1189,6 +1190,21 @@ impl Render for Workspace {
             top = top.child(
                 button(format!("new-{name}"), format!("+ {name}"), false)
                     .on_click(cx.listener(move |s, _, w, cx| s.launch(name.clone(), None, w, cx))),
+            );
+        }
+        // The meter stays outside the scrolling area so it is always visible.
+        let mut top = row().w_full().child(top);
+        if let Some(usage) = self.usage {
+            top = top.child(
+                div()
+                    .id("usage")
+                    .flex_shrink_0()
+                    .px_3()
+                    .text_color(rgb(MUTED))
+                    .child(usage.label())
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(usage.detail()).build(w, cx)
+                    }),
             );
         }
         let mut bottom = row()

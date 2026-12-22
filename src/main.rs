@@ -4,6 +4,7 @@ mod git;
 mod panels;
 mod suggest;
 mod terminal;
+mod usage;
 mod views;
 use Panel::*;
 use gpui::*;
@@ -74,6 +75,7 @@ struct Workspace {
     suggesting: Option<Arc<AtomicBool>>,
     suggested: String,
     status: String,
+    usage: Option<usage::Usage>,
     last_term: u32,
 }
 fn config_dir() -> PathBuf {
@@ -179,6 +181,7 @@ impl Workspace {
             suggesting: None,
             suggested: String::new(),
             status: String::new(),
+            usage: None,
             last_term: 0,
         };
         s.start(0, cx);
@@ -218,6 +221,30 @@ impl Workspace {
                         }
                     });
                 }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let mut sampler = usage::Sampler::default();
+            loop {
+                let task = cx.background_executor().spawn(async move {
+                    let usage = sampler.sample();
+                    (sampler, usage)
+                });
+                let (back, usage) = task.await;
+                sampler = back;
+                let shown = this.update(cx, |s, cx| {
+                    // Redraw only when the visible figures change.
+                    let changed = s.usage.is_none_or(|old| old.label() != usage.label());
+                    s.usage = Some(usage);
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+                Timer::after(Duration::from_secs(2)).await;
             }
         })
         .detach();
