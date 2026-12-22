@@ -22,7 +22,9 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 - Pulsa **+ Nuevo archivo** en **Archivos**, escribe un nombre o una ruta como `src/ejemplo.rs` y pulsa **Enter**. La carpeta debe existir. Si el editor tiene cambios pendientes, el archivo se crea y la edición actual sigue abierta.
 - En **Archivos**, la flecha inserta la ruta en la última terminal seleccionada. El editor abre un archivo de texto a la vez y admite hasta 2 MB.
 - **Git** se actualiza cada tres segundos cuando está visible. Pulsa **Ver ›** para revisar las líneas añadidas y eliminadas. **Ampliar** muestra la comparación en dos columnas si hay espacio. Pulsa **‹ Cambios** para volver a la lista. La vista muestra hasta 500 líneas de 500 caracteres cada una.
+- Si la carpeta contiene varios repositorios, **Git** muestra un botón por cada uno con su rama y sus cambios. Busca hasta tres niveles de subcarpetas y omite las ocultas, `node_modules`, `target` y `vendor`. Todas las acciones se aplican solo al repositorio elegido. Cada uno conserva su propio mensaje de commit mientras la aplicación está abierta.
 - **+** prepara un archivo y **−** lo retira del índice. **Preparar todos** incluye los archivos nuevos y modificados de la lista, también las eliminaciones. Revisa los archivos antes de usarlo. **Crear commit** incluye el índice completo del repositorio. **Push ↑** abre el asistente de publicación. Sin remoto, el panel propone el nombre de la carpeta y lo busca en tu cuenta de GitHub al abrir o editar el campo. Puedes conectar un repositorio por nombre, usuario/repositorio o URL. Para crear uno nuevo, escribe solo el nombre y elige Privado o Público. Confirma el destino con **Push a origin/rama** para enviar los commits y configurar el seguimiento.
+- **Sugerir con IA** propone un mensaje de commit a partir de los archivos preparados, con un modelo local. Puedes editarlo antes de crear el commit y cancelar mientras se genera. No reemplaza un mensaje que hayas escrito. Los archivos de bloqueo y los diffs largos se resumen.
 - En HiveCode, la rueda, el clic izquierdo y el arrastre se envían al programa cuando solicita el ratón. Usa **Mayús + arrastrar** para seleccionar texto. **PgUp** y **PgDn** en la barra de la terminal permiten navegar por páginas.
 - En **Navegador**, escribe una URL o pulsa uno de los puertos para abrir un servidor que ya esté ejecutándose.
 
@@ -51,6 +53,8 @@ En la terminal, arrastra para seleccionar, haz doble clic para seleccionar una p
 La aplicación guarda la distribución y la URL por proyecto en `$XDG_CONFIG_HOME/terminal-gpui` o `~/.config/terminal-gpui`. Al reiniciar se inicia la shell principal. Las demás sesiones muestran un botón para volver a iniciar el programa.
 
 Para añadir botones crea `profiles.json` en ese directorio con un mapa de nombres a listas de ejecutable y argumentos. Por ejemplo, `{"Python":["python3","-i"]}`. Los comandos deben estar en el PATH de la aplicación o usar rutas absolutas.
+
+Las sugerencias de commit usan `curl` y, por defecto, `qwen3.5:4b` en Ollama (`ollama pull qwen3.5:4b`). Para usar otro modelo o `llama-server`, crea `ai.json` en ese directorio con la URL base compatible con OpenAI. Por ejemplo, `{"url":"http://127.0.0.1:8080/v1","model":"gemma"}`. El diff se envía a esa URL. Con un servidor remoto o un modelo `:cloud` de Ollama, el código sale de tu equipo.
 
 ## Verificación
 

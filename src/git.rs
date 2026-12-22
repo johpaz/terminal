@@ -26,10 +26,12 @@ pub enum Action {
     Create(String, Visibility),
     Push(String, String),
 }
-fn run(root: &Path, args: &[&str], path: Option<&Path>) -> Result<Vec<u8>> {
+pub fn run(root: &Path, args: &[&str], path: Option<&Path>) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Background polling must not take index.lock from git commands in the shells.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("--literal-pathspecs")
         .args(args)
         .stdin(Stdio::null());
@@ -163,13 +165,94 @@ fn gh(root: &Path, args: &[&str]) -> Result<()> {
     );
     Ok(())
 }
-pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
-    // Porcelain paths are always relative to the repository root.
+pub fn toplevel(root: &Path) -> Result<PathBuf> {
     let mut top = run(root, &["rev-parse", "--show-toplevel"], None)?;
     if top.last() == Some(&b'\n') {
         top.pop();
     }
-    let root = Path::new(std::ffi::OsStr::from_bytes(&top));
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&top)))
+}
+type Changes = Vec<(String, PathBuf)>;
+fn changes(root: &Path) -> Result<Changes> {
+    let status = run(
+        root,
+        &["status", "--porcelain=v1", "--no-renames", "-z", "-uall"],
+        None,
+    )?;
+    Ok(status
+        .split(|&v| v == 0)
+        .filter(|v| v.len() > 3)
+        .map(|v| {
+            (
+                String::from_utf8_lossy(&v[..2]).into_owned(),
+                PathBuf::from(std::ffi::OsStr::from_bytes(&v[3..])),
+            )
+        })
+        .collect())
+}
+fn branch(root: &Path) -> Result<String> {
+    let name = run(root, &["rev-parse", "--abbrev-ref", "HEAD"], None)
+        .or_else(|_| run(root, &["symbolic-ref", "--short", "HEAD"], None))?;
+    Ok(String::from_utf8_lossy(&name).trim().to_owned())
+}
+#[derive(Clone, PartialEq)]
+pub struct Repo {
+    pub path: PathBuf,
+    pub branch: String,
+    pub changes: Changes,
+}
+/// Repositorio que contiene la carpeta y los que hay hasta tres niveles por debajo.
+pub fn repos(root: &Path) -> Vec<Repo> {
+    const DEPTH: usize = 3;
+    const MAX_REPOS: usize = 20;
+    // Opening a huge folder such as $HOME must not scan the whole disk.
+    const MAX_DIRS: usize = 5000;
+    let mut found: Vec<_> = toplevel(root).into_iter().collect();
+    let mut queue = std::collections::VecDeque::from([(root.to_owned(), 0)]);
+    let mut visited = 0;
+    while let Some((dir, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > MAX_DIRS || found.len() >= MAX_REPOS {
+            break;
+        }
+        // Worktrees and submodules have a .git file instead of a folder.
+        if dir.join(".git").exists() && !found.contains(&dir) {
+            found.push(dir.clone());
+        }
+        if depth == DEPTH {
+            continue;
+        }
+        let mut children: Vec<_> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| {
+                let name = e.file_name();
+                !name.as_bytes().starts_with(b".")
+                    && !["node_modules", "target", "vendor"]
+                        .iter()
+                        .any(|n| name == *n)
+            })
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        queue.extend(children.into_iter().map(|path| (path, depth + 1)));
+    }
+    found
+        .into_iter()
+        .filter_map(|path| {
+            Some(Repo {
+                branch: branch(&path).ok()?,
+                changes: changes(&path).ok()?,
+                path,
+            })
+        })
+        .collect()
+}
+pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
+    // Porcelain paths are always relative to the repository root.
+    let root = &toplevel(root)?;
     let mut selected = None;
     match action {
         Action::Inspect(p, staged) => selected = Some((p, staged)),
@@ -251,27 +334,8 @@ pub fn perform(root: &Path, action: Action) -> Result<Snapshot> {
             )?;
         }
     }
-    let status = run(
-        root,
-        &["status", "--porcelain=v1", "--no-renames", "-z", "-uall"],
-        None,
-    )?;
-    let changes: Vec<_> = status
-        .split(|&v| v == 0)
-        .filter(|v| v.len() > 3)
-        .map(|v| {
-            (
-                String::from_utf8_lossy(&v[..2]).into_owned(),
-                PathBuf::from(std::ffi::OsStr::from_bytes(&v[3..])),
-            )
-        })
-        .collect();
-    let branch = String::from_utf8_lossy(
-        &run(root, &["rev-parse", "--abbrev-ref", "HEAD"], None)
-            .or_else(|_| run(root, &["symbolic-ref", "--short", "HEAD"], None))?,
-    )
-    .trim()
-    .to_string();
+    let changes = changes(root)?;
+    let branch = branch(root)?;
     let remote: Vec<String> = String::from_utf8_lossy(&run(root, &["remote"], None)?)
         .lines()
         .map(str::to_owned)
@@ -395,6 +459,44 @@ mod tests {
         assert_eq!(suggestion(Path::new("/apps/terminal")), "terminal");
         assert_eq!(Visibility::default().flag(), "--private");
         assert_eq!(Visibility::Public.flag(), "--public");
+    }
+    #[test]
+    fn finds_nested_repositories() -> Result<()> {
+        let root = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("terminal-repos-{}", std::process::id()));
+        for dir in [
+            "b",
+            "a",
+            "a/x/inner",
+            "node_modules/dep",
+            "1/2/3/4",
+            "plain",
+        ] {
+            fs::create_dir_all(root.join(dir))?;
+            if dir != "plain" {
+                run(&root.join(dir), &["init", "-q"], None)?;
+            }
+        }
+        fs::write(root.join("b/new"), "x")?;
+        let names = |from: &Path| -> Vec<_> {
+            repos(from)
+                .into_iter()
+                .map(|r| r.path.strip_prefix(&root).unwrap().display().to_string())
+                .collect()
+        };
+        assert_eq!(names(&root), ["a", "b", "a/x/inner"]);
+        assert_eq!(names(&root.join("a/x")), ["a", "a/x/inner"]);
+        assert!(names(&root.join("plain")).is_empty());
+        let all = repos(&root);
+        assert!(!all[1].branch.is_empty());
+        assert_eq!(all[1].changes, [("??".to_string(), PathBuf::from("new"))]);
+        // Each action stays in the chosen repository.
+        perform(&root.join("b"), Action::Stage("new".into()))?;
+        assert_eq!(repos(&root)[1].changes[0].0, "A ");
+        assert!(repos(&root)[0].changes.iter().all(|(s, _)| s == "??"));
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
     #[test]
     fn github_input() {

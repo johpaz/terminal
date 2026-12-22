@@ -511,6 +511,17 @@ impl Workspace {
         let mut list = div().id("tree").size_full().overflow_y_scroll().p_1();
         let mut paths = Vec::new();
         collect(&self.root, &self.expanded, 0, &mut paths);
+        // The active repository goes last because its snapshot is the most recent.
+        let others = self.repos.iter().filter(|r| r.path != self.repo);
+        let states: BTreeMap<PathBuf, &str> = others
+            .map(|r| (&r.path, &r.changes))
+            .chain([(&self.repo, &self.git.changes)])
+            .flat_map(|(repo, changes)| {
+                changes
+                    .iter()
+                    .map(move |(state, file)| (repo.join(file), state.as_str()))
+            })
+            .collect();
         for (i, (path, is_dir, depth)) in paths.into_iter().enumerate() {
             let (kind, tint) = file_kind(&path);
             let symbol = if is_dir || kind.is_empty() {
@@ -533,13 +544,7 @@ impl Workspace {
                     .child(kind)
                     .into_any_element()
             };
-            let marker = self
-                .git
-                .changes
-                .iter()
-                .find(|(_, file)| self.root.join(file) == path)
-                .map(|(state, _)| git_label(state))
-                .unwrap_or("");
+            let marker = states.get(&path).map_or("", |state| git_label(state));
             let label = path.file_name().unwrap().to_string_lossy().into_owned();
             let insert = path.clone();
             list =
@@ -670,7 +675,7 @@ impl Workspace {
                     .child(
                         div()
                             .text_color(rgb(MINT))
-                            .child(format!("Push · {}", git.branch)),
+                            .child(format!("Push · {}", self.git_title())),
                     ),
             );
         if git.remote.is_empty() {
@@ -855,7 +860,42 @@ impl Workspace {
             .flex_col()
             .p_2()
             .gap_2()
-            .overflow_hidden()
+            .overflow_hidden();
+        if self.repos.len() > 1 {
+            let mut choices = div()
+                .id("repos")
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .flex_shrink_0()
+                .max_h(px(90.))
+                .overflow_y_scroll();
+            for (i, repo) in self.repos.iter().enumerate() {
+                let active = repo.path == self.repo;
+                let (branch, count) = if active && !git.branch.is_empty() {
+                    (&git.branch, git.changes.len())
+                } else {
+                    (&repo.branch, repo.changes.len())
+                };
+                let path = repo.path.clone();
+                choices = choices.child(
+                    button(
+                        format!("repo-{i}"),
+                        format!("{} · {branch} ({count})", self.repo_name(&repo.path)),
+                        active,
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.select_repo(path.clone(), w, cx))),
+                );
+            }
+            panel = panel.child(choices);
+        } else if self.repos.is_empty() && git.branch.is_empty() {
+            panel = panel.child(if self.scanned {
+                "No hay repositorios Git en esta carpeta."
+            } else {
+                "Buscando repositorios…"
+            });
+        }
+        let mut panel = panel
             .child(
                 row()
                     .child(
@@ -863,7 +903,7 @@ impl Workspace {
                             .flex_1()
                             .text_color(rgb(MINT))
                             .truncate()
-                            .child(format!("Cambios · {}", git.branch)),
+                            .child(format!("Cambios · {}", self.git_title())),
                     )
                     .child(button("push-open", "Push ↑", true).on_click(cx.listener(
                         |s, _, _, cx| {
@@ -1033,6 +1073,15 @@ impl Workspace {
                     },
                 )),
             );
+            let label = if self.suggesting.is_some() {
+                "Cancelar sugerencia"
+            } else {
+                "Sugerir con IA"
+            };
+            actions = actions.child(
+                button("suggest", label, false)
+                    .on_click(cx.listener(|s, _, w, cx| s.suggest(w, cx))),
+            );
         } else {
             actions = actions.child(
                 div()
@@ -1179,7 +1228,7 @@ impl Render for Workspace {
                     .text_color(rgb(MUTED))
                     .child(self.status.clone()),
             )
-            .child(self.git.branch.clone());
+            .child(self.git_title());
         if w.focused(cx).is_none()
             || self.terms.iter().any(|(&id, t)| {
                 t.read(cx).focus.is_focused(w)

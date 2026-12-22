@@ -2,6 +2,7 @@ mod browser;
 mod editor;
 mod git;
 mod panels;
+mod suggest;
 mod terminal;
 mod views;
 use Panel::*;
@@ -16,6 +17,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use terminal::Session;
@@ -50,6 +55,12 @@ struct Workspace {
     web: Option<wry::WebView>,
     web_visible: bool,
     web_error: String,
+    /// Repositorio activo: puede ser la carpeta abierta, una superior o una interior.
+    repo: PathBuf,
+    repos: Vec<git::Repo>,
+    scanning: bool,
+    scanned: bool,
+    drafts: BTreeMap<PathBuf, String>,
     git: git::Snapshot,
     git_busy: bool,
     publishing: bool,
@@ -60,6 +71,8 @@ struct Workspace {
     publish_note: String,
     git_revision: u64,
     message: Entity<InputState>,
+    suggesting: Option<Arc<AtomicBool>>,
+    suggested: String,
     status: String,
     last_term: u32,
 }
@@ -97,6 +110,14 @@ impl Workspace {
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_default();
+        let repo = layout
+            .repo
+            .clone()
+            .filter(|repo| {
+                (repo.starts_with(&root) || root.starts_with(repo)) && repo.join(".git").exists()
+            })
+            .or_else(|| git::toplevel(&root).ok())
+            .unwrap_or_else(|| root.clone());
         let address = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder("localhost:5173")
@@ -111,7 +132,7 @@ impl Workspace {
         let repo_input = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder("Nombre o URL de GitHub")
-                .default_value(git::suggestion(&root))
+                .default_value(git::suggestion(&repo))
         });
         cx.subscribe(&repo_input, |s, _, event, cx| {
             if s.publishing && matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
@@ -140,6 +161,11 @@ impl Workspace {
             web: None,
             web_visible: false,
             web_error: String::new(),
+            repo,
+            repos: Default::default(),
+            scanning: false,
+            scanned: false,
+            drafts: Default::default(),
             git: Default::default(),
             git_busy: false,
             publishing: false,
@@ -150,6 +176,8 @@ impl Workspace {
             publish_note: String::new(),
             git_revision: 0,
             message: cx.new(|cx| InputState::new(w, cx).placeholder("Mensaje del commit")),
+            suggesting: None,
+            suggested: String::new(),
             status: String::new(),
             last_term: 0,
         };
@@ -163,19 +191,11 @@ impl Workspace {
             loop {
                 Timer::after(Duration::from_secs(3)).await;
                 let Ok(job) = this.update(cx, |s, cx| {
-                    if s.git_busy
-                        || s.git.branch.is_empty()
-                        || (!s.detached.contains(&Git)
-                            && (s.layout.hidden.contains(&Git)
-                                || !matches!(
-                                    s.layout.tree.group(Git),
-                                    Some(Node::Tabs { active: Git, .. })
-                                )))
-                    {
+                    if s.git_busy || s.git.branch.is_empty() || !s.git_visible() {
                         return None;
                     }
                     let revision = s.git_revision;
-                    let root = s.root.clone();
+                    let root = s.repo.clone();
                     let action = match s.git.selected.clone() {
                         Some((file, staged)) => git::Action::Inspect(file, staged),
                         None => git::Action::Refresh,
@@ -197,6 +217,21 @@ impl Workspace {
                             cx.notify();
                         }
                     });
+                }
+            }
+        })
+        .detach();
+        // Finds repositories created or removed while the panel is open.
+        cx.spawn_in(w, async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_secs(15)).await;
+                let scan = this.update_in(cx, |s, w, cx| {
+                    if s.git_visible() {
+                        s.scan_repos(w, cx)
+                    }
+                });
+                if scan.is_err() {
+                    break;
                 }
             }
         })
@@ -341,7 +376,7 @@ impl Workspace {
         }
         let id = self.lookup_id;
         let input = self.repo_input.read(cx).value().to_string();
-        let root = self.root.clone();
+        let root = self.repo.clone();
         cx.spawn(async move |this, cx| {
             Timer::after(Duration::from_millis(450)).await;
             if !this
@@ -369,13 +404,18 @@ impl Workspace {
         if self.git_busy {
             return;
         }
+        if matches!(action, git::Action::Refresh) && !self.repo.join(".git").exists() {
+            self.scan_repos(w, cx);
+            return;
+        }
+        let rescan = !matches!(action, git::Action::Inspect(..));
         self.git_revision += 1;
         self.git_busy = true;
         let action = match (action, self.git.selected.clone()) {
             (git::Action::Refresh, Some((file, staged))) => git::Action::Inspect(file, staged),
             (other, _) => other,
         };
-        let root = self.root.clone();
+        let root = self.repo.clone();
         let reviewing = self.git.selected.is_some() || matches!(action, git::Action::Inspect(..));
         let publish = match &action {
             git::Action::Push(..) => Some("Push completado"),
@@ -393,6 +433,9 @@ impl Workspace {
         cx.notify();
         let commit = matches!(action, git::Action::Commit(_));
         let refresh = matches!(action, git::Action::Refresh | git::Action::Inspect(..));
+        if !refresh {
+            self.cancel_suggestion();
+        }
         let task = cx
             .background_executor()
             .spawn(async move { git::perform(&root, action) });
@@ -423,7 +466,152 @@ impl Workspace {
                         }
                     }
                 }
+                if rescan {
+                    s.scan_repos(w, cx);
+                }
                 cx.notify()
+            });
+        })
+        .detach();
+    }
+    fn git_visible(&mut self) -> bool {
+        self.detached.contains(&Git)
+            || (!self.layout.hidden.contains(&Git)
+                && matches!(
+                    self.layout.tree.group(Git),
+                    Some(Node::Tabs { active: Git, .. })
+                ))
+    }
+    fn scan_repos(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        let root = self.root.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { git::repos(&root) });
+        cx.spawn_in(w, async move |this, cx| {
+            let repos = task.await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                s.scanning = false;
+                if !s.scanned || repos != s.repos {
+                    s.scanned = true;
+                    s.repos = repos;
+                    cx.notify();
+                }
+                if !s.repos.iter().any(|r| r.path == s.repo)
+                    && !s.repo.join(".git").exists()
+                    && let Some(first) = s.repos.first()
+                {
+                    s.select_repo(first.path.clone(), w, cx);
+                }
+            });
+        })
+        .detach();
+    }
+    fn select_repo(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        if path == self.repo {
+            return;
+        }
+        cx.notify();
+        // A running action still belongs to the current repository.
+        if self.git_busy {
+            self.status = "Espera a que termine la operación de Git".into();
+            return;
+        }
+        self.cancel_suggestion();
+        let old = std::mem::replace(&mut self.repo, path);
+        let draft = self.drafts.remove(&self.repo).unwrap_or_default();
+        self.drafts
+            .insert(old, self.message.read(cx).value().to_string());
+        self.message
+            .update(cx, |input, cx| input.set_value(draft, w, cx));
+        self.publishing = false;
+        self.publish_note.clear();
+        self.lookup_id += 1;
+        let name = git::suggestion(&self.repo);
+        self.repo_input
+            .update(cx, |input, cx| input.set_value(name, w, cx));
+        self.git = Default::default();
+        self.status.clear();
+        self.layout.repo = Some(self.repo.clone());
+        self.save_layout();
+        self.git_action(git::Action::Refresh, w, cx);
+    }
+    fn repo_name(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.root) {
+            Ok(inner) if !inner.as_os_str().is_empty() => inner.display().to_string(),
+            _ => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+    /// Rama activa, precedida por el repositorio cuando hay varios.
+    fn git_title(&self) -> String {
+        if self.repos.len() > 1 {
+            format!("{} · {}", self.repo_name(&self.repo), self.git.branch)
+        } else {
+            self.git.branch.clone()
+        }
+    }
+    fn cancel_suggestion(&mut self) {
+        if let Some(cancel) = self.suggesting.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    fn suggest(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.suggesting.is_some() {
+            self.cancel_suggestion();
+            self.status = "Sugerencia cancelada".into();
+            return;
+        }
+        let before = self.message.read(cx).value();
+        if !before.trim().is_empty() && before.as_ref() != self.suggested {
+            self.status = "Borra el mensaje para recibir una sugerencia".into();
+            return;
+        }
+        let config = match suggest::Config::load(&config_dir()) {
+            Ok(config) => config,
+            Err(e) => {
+                self.status = format!("{e:#}");
+                return;
+            }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.suggesting = Some(cancel.clone());
+        self.status = "Generando sugerencia…".into();
+        let root = self.repo.clone();
+        let flag = cancel.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { suggest::commit_message(&root, &config, &flag) });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                // A cancelled or replaced request must not touch the message.
+                if !s
+                    .suggesting
+                    .as_ref()
+                    .is_some_and(|c| Arc::ptr_eq(c, &cancel))
+                {
+                    return;
+                }
+                s.suggesting = None;
+                match result {
+                    Ok(text) if s.message.read(cx).value() == before => {
+                        s.suggested = text.clone();
+                        s.message
+                            .update(cx, |input, cx| input.set_value(text, w, cx));
+                        s.status = "Sugerencia lista. Revísala antes de crear el commit.".into();
+                    }
+                    Ok(text) => s.status = format!("Sugerencia · {text}"),
+                    Err(e) => s.status = format!("{e:#}"),
+                }
+                cx.notify();
             });
         })
         .detach();

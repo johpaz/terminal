@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Panel {
@@ -29,6 +30,9 @@ pub struct Layout {
     pub hidden: BTreeSet<Panel>,
     pub profiles: Vec<String>,
     pub url: String,
+    /// Repositorio elegido en el panel Git.
+    #[serde(default)]
+    pub repo: Option<PathBuf>,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -47,6 +51,7 @@ impl Default for Layout {
             hidden: BTreeSet::new(),
             profiles: vec!["Shell".into()],
             url: String::new(),
+            repo: None,
         }
     }
 }
