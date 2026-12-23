@@ -2,6 +2,7 @@ use super::*;
 mod review;
 use gpui_component::{Icon, IconName, input::Input};
 use panels::Region;
+pub use review::Selection;
 use std::sync::{Arc, LazyLock};
 
 static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -996,6 +997,7 @@ impl Workspace {
             list = list.child(group);
             for (i, (state, path)) in files {
                 let file = path.clone();
+                let name = path.display().to_string();
                 let inspect = path.clone();
                 let code = state.as_bytes()[usize::from(!staged)];
                 let (label, color) = match code {
@@ -1044,6 +1046,10 @@ impl Workspace {
                                 .child(div().text_color(rgb(color)).child(label.to_owned()))
                                 .child(div().flex_1().truncate().child(path.display().to_string()))
                                 .child(div().text_color(rgb(0x89bfff)).child("Ver ›"))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |s, _, _, cx| s.copy(name.clone(), cx)),
+                                )
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     s.git_action(
                                         git::Action::Inspect(inspect.clone(), staged),
@@ -1059,10 +1065,23 @@ impl Workspace {
         if !git.history.is_empty() {
             let mut history = div().id("history").max_h(px(92.)).overflow_y_scroll();
             for entry in &git.history {
-                history = history.child(div().truncate().child(entry.clone()));
+                let text = entry.clone();
+                history = history.child(
+                    div()
+                        .id(SharedString::from(format!("history-{entry}")))
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(0x344155)))
+                        .child(entry.clone())
+                        .on_click(cx.listener(move |s, _, _, cx| s.copy(text.clone(), cx))),
+                );
             }
             panel = panel
-                .child(div().text_color(rgb(MUTED)).child("Historial reciente"))
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("Historial reciente · clic para copiar"),
+                )
                 .child(history);
         }
         let mut actions = row();

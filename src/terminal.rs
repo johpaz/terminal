@@ -40,7 +40,7 @@ fn copy_wayland(display: std::ffi::OsString, text: &str) -> std::io::Result<()> 
     Ok(())
 }
 
-fn copy_text(text: String, cx: &mut App) {
+pub fn copy_text(text: String, cx: &mut App) {
     let Some(display) = std::env::var_os("TERMINAL_ORIGINAL_WAYLAND") else {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         return;

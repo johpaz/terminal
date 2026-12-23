@@ -70,6 +70,9 @@ struct Workspace {
     drafts: BTreeMap<PathBuf, String>,
     git: git::Snapshot,
     git_busy: bool,
+    /// Texto seleccionado en la comparación de un archivo.
+    review: Option<views::Selection>,
+    review_focus: FocusHandle,
     publishing: bool,
     repo_input: Entity<InputState>,
     lookup: git::Lookup,
@@ -182,6 +185,8 @@ impl Workspace {
             drafts: Default::default(),
             git: Default::default(),
             git_busy: false,
+            review: None,
+            review_focus: cx.focus_handle(),
             publishing: false,
             repo_input,
             lookup: git::Lookup::Checking,
@@ -640,6 +645,13 @@ impl Workspace {
             format!("{} · {}", self.repo_name(&self.repo), self.git.branch)
         } else {
             self.git.branch.clone()
+        }
+    }
+    fn copy(&mut self, text: String, cx: &mut Context<Self>) {
+        if !text.is_empty() {
+            terminal::copy_text(text, cx);
+            self.status = "Copiado".into();
+            cx.notify();
         }
     }
     fn cancel_suggestion(&mut self) {
