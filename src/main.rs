@@ -22,7 +22,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use terminal::Session;
 
@@ -53,8 +53,10 @@ struct Workspace {
     original: String,
     editor: Entity<InputState>,
     address: Entity<InputState>,
-    web: Option<wry::WebView>,
+    web: Option<browser::Page>,
     web_visible: bool,
+    /// Momento en que se ocultó la página; tras `browser::IDLE` se cierra.
+    web_hidden: Option<Instant>,
     web_error: String,
     /// Repositorio activo: puede ser la carpeta abierta, una superior o una interior.
     repo: PathBuf,
@@ -162,6 +164,7 @@ impl Workspace {
             address,
             web: None,
             web_visible: false,
+            web_hidden: None,
             web_error: String::new(),
             repo,
             repos: Default::default(),
@@ -241,6 +244,7 @@ impl Workspace {
                         .map(usage::Usage::label)
                         .eq(usage.iter().map(usage::Usage::label));
                     s.usage = usage;
+                    s.release_browser();
                     if changed {
                         cx.notify();
                     }
@@ -377,6 +381,24 @@ impl Workspace {
         self.start(id, cx);
         self.zoom = None;
         self.activate(Term(id), w, cx);
+    }
+    /// Frees the memory of a page that has been hidden for a while.
+    fn release_browser(&mut self) {
+        let Some(web) = &self.web else { return };
+        if self.web_visible || self.web_hidden.is_none_or(|t| t.elapsed() < browser::IDLE) {
+            return;
+        }
+        if browser::playing(web) {
+            self.web_hidden = Some(Instant::now());
+            return;
+        }
+        // Come back to the page being viewed, not only to the last typed address.
+        if let Some(url) = web.url().ok().and_then(|u| browser::address(&u).ok()) {
+            self.layout.url = url;
+            self.save_layout();
+        }
+        self.web.take();
+        self.web_hidden = None;
     }
     fn navigate(&mut self, cx: &mut Context<Self>) {
         match browser::address(&self.address.read(cx).value()) {

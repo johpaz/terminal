@@ -17,7 +17,7 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 - Arrastra los separadores para cambiar los tamaños. Arrastra una pestaña hasta el encabezado de otro panel para moverla.
 - **◫** y **⊟** separan la pestaña activa hacia la derecha o hacia abajo. Cuando está sola, abren una shell en el nuevo espacio.
 - **−** oculta el grupo completo. Pulsa su nombre en la barra inferior para recuperarlo. **□** maximiza y **❐** restaura.
-- **↗** abre el panel en otra ventana. Ciérrala para devolverlo al proyecto. Al cambiar de ventana el navegador vuelve a cargar la URL. Al minimizar y restaurar conserva la página.
+- **↗** abre el panel en otra ventana. Ciérrala para devolverlo al proyecto. Al cambiar de ventana el navegador vuelve a cargar la URL. Al minimizar y restaurar conserva la página, salvo que pase 5 minutos oculta sin reproducir sonido: entonces se cierra para liberar memoria y vuelve a cargarse al mostrarla.
 - **×** termina una sesión. Los botones superiores abren procesos independientes en la carpeta del proyecto. Los agentes usan la configuración y autenticación de sus propias CLI.
 - Pulsa **+ Nuevo archivo** en **Archivos**, escribe un nombre o una ruta como `src/ejemplo.rs` y pulsa **Enter**. La carpeta debe existir. Si el editor tiene cambios pendientes, el archivo se crea y la edición actual sigue abierta.
 - En **Archivos**, la flecha inserta la ruta en la última terminal seleccionada. El editor abre un archivo de texto a la vez y admite hasta 2 MB.

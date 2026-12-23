@@ -392,6 +392,7 @@ impl Workspace {
             if !self.web_visible {
                 let _ = web.set_visible(true);
                 self.web_visible = true;
+                self.web_hidden = None;
             }
         }
         let mut bar = row().h(px(40.)).px_1();
@@ -1271,6 +1272,7 @@ impl Render for Workspace {
                 let _ = web.set_visible(false);
             }
             self.web_visible = false;
+            self.web_hidden = Some(std::time::Instant::now());
         }
         for (i, region) in regions.into_iter().enumerate() {
             match region {

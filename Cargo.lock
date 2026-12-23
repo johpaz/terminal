@@ -6993,6 +6993,7 @@ dependencies = [
  "serde_json",
  "sigmadock-terminal",
  "url",
+ "webkit2gtk",
  "wry",
  "x11rb",
 ]
