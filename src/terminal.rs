@@ -8,6 +8,7 @@ use alacritty_terminal::{
     vte::ansi::Processor,
 };
 use gpui::*;
+use gpui_component::input::{Copy, Cut};
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 mod links;
 mod mouse;
@@ -54,6 +55,27 @@ pub fn copy_text(text: String, cx: &mut App) {
         }
     })
     .detach();
+}
+
+// Text fields copy through GPUI, which offers `text/plain;charset=UTF-8` but
+// refuses to serve it, so Chromium browsers paste nothing. Hand what they copied
+// to `copy_text`, whose owner serves every text format.
+pub fn share_copies<E: InteractiveElement>(root: E) -> E {
+    fn share(cx: &mut App) {
+        if std::env::var_os("TERMINAL_ORIGINAL_WAYLAND").is_none() {
+            return;
+        }
+        let read = |cx: &App| cx.read_from_clipboard().and_then(|c| c.text());
+        let before = read(cx);
+        cx.defer(move |cx| {
+            // Unchanged means that nothing was selected.
+            if let Some(text) = read(cx).filter(|t| Some(t) != before.as_ref()) {
+                copy_text(text, cx);
+            }
+        });
+    }
+    root.capture_action(|_: &Copy, _, cx| share(cx))
+        .capture_action(|_: &Cut, _, cx| share(cx))
 }
 
 // Root normally uses Tab to move widget focus. Only override it inside a PTY.
@@ -303,7 +325,18 @@ impl Session {
     fn paste_clipboard(&mut self, cx: &mut App) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             self.paste(&text);
+        } else if self.runs_program() {
+            // Not text: agents read images from the clipboard on a plain Ctrl+V.
+            let _ = self.tx.send(vec![0x16]);
         }
+    }
+    /// Whether something other than a shell prompt has the keyboard. A prompt
+    /// would take a plain Ctrl+V as "insert the next key literally".
+    fn runs_program(&self) -> bool {
+        self.master
+            .process_group_leader()
+            .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
+            .is_some_and(|name| !matches!(name.trim(), "bash" | "zsh" | "fish" | "sh" | "dash"))
     }
     fn cell(&self, pos: Point<Pixels>) -> CellPoint {
         let (col, row) = self.metrics.coordinates(pos - self.origin);

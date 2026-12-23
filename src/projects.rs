@@ -353,7 +353,7 @@ fn names(roots: &[&Path]) -> Vec<String> {
 }
 impl Render for Projects {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div()
+        let mut root = terminal::share_copies(div())
             .relative()
             .size_full()
             .bg(rgb(BASE))

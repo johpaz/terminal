@@ -125,7 +125,7 @@ struct Float {
 impl Render for Float {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = w.viewport_size();
-        self.workspace.update(cx, |s, cx| {
+        let pane = self.workspace.update(cx, |s, cx| {
             let r = Rect {
                 x: 0.,
                 y: 0.,
@@ -133,7 +133,8 @@ impl Render for Float {
                 h: size.height.into(),
             };
             s.pane(r, vec![self.panel], self.panel, true, w, cx)
-        })
+        });
+        terminal::share_copies(div().size_full()).child(pane)
     }
 }
 impl Workspace {

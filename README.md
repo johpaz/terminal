@@ -47,7 +47,7 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 | Ctrl+Tab | Siguiente pestaña del grupo |
 | Ctrl+C | Copiar selección, también en la comparación de Git, o interrumpir el proceso si no hay selección |
 | Ctrl+Mayús+C | Copiar selección |
-| Ctrl+V o Ctrl+Mayús+V | Pegar en la terminal |
+| Ctrl+V o Ctrl+Mayús+V | Pegar en la terminal; si copiaste una imagen, el agente abierto la recibe |
 | Ctrl+S | Guardar archivo |
 | F11 | Pantalla completa |
 
