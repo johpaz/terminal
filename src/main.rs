@@ -2,6 +2,7 @@ mod browser;
 mod editor;
 mod git;
 mod panels;
+mod projects;
 mod suggest;
 mod terminal;
 mod usage;
@@ -13,6 +14,7 @@ use gpui_component::{
     input::{InputEvent, InputState},
 };
 use panels::{Layout, Node, Panel, Rect};
+use projects::Projects;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -78,6 +80,10 @@ struct Workspace {
     suggested: String,
     status: String,
     usage: Vec<usage::Usage>,
+    /// Alto reservado arriba para las pestañas de las carpetas.
+    top: f32,
+    /// La carpeta se está mostrando en la ventana principal.
+    shown: bool,
     last_term: u32,
 }
 fn config_dir() -> PathBuf {
@@ -185,6 +191,8 @@ impl Workspace {
             suggested: String::new(),
             status: String::new(),
             usage: Vec::new(),
+            top: 0.,
+            shown: true,
             last_term: 0,
         };
         s.start(0, cx);
@@ -224,35 +232,6 @@ impl Workspace {
                         }
                     });
                 }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            let mut sampler = usage::Sampler::default();
-            loop {
-                let task = cx.background_executor().spawn(async move {
-                    let usage = sampler.sample();
-                    (sampler, usage)
-                });
-                let (back, usage) = task.await;
-                sampler = back;
-                let shown = this.update(cx, |s, cx| {
-                    // Redraw only when the visible figures change.
-                    let changed = !s
-                        .usage
-                        .iter()
-                        .map(usage::Usage::label)
-                        .eq(usage.iter().map(usage::Usage::label));
-                    s.usage = usage;
-                    s.release_browser();
-                    if changed {
-                        cx.notify();
-                    }
-                });
-                if shown.is_err() {
-                    break;
-                }
-                Timer::after(Duration::from_secs(2)).await;
             }
         })
         .detach();
@@ -370,17 +349,65 @@ impl Workspace {
         cx.notify()
     }
     fn launch(&mut self, name: String, axis: Option<bool>, w: &mut Window, cx: &mut Context<Self>) {
-        let id = self.layout.profiles.len() as u32;
-        self.layout.profiles.push(name);
         let target = if axis.is_some() || self.detached.contains(&Term(self.last_term)) {
             self.active
         } else {
             Term(self.last_term)
         };
-        self.layout.tree.add(Term(id), target, axis);
+        // The first session keeps its place when closed, so it is used again.
+        let id = if self.layout.profiles[0] == name
+            && self.layout.hidden.contains(&Term(0))
+            && !self.terms.contains_key(&0)
+        {
+            0
+        } else {
+            self.layout.add_profile(name)
+        };
+        if id != 0 {
+            self.layout.tree.add(Term(id), target, axis);
+        } else if target != Term(0) {
+            self.layout.tree.remove(Term(0));
+            self.layout.tree.add(Term(0), target, axis);
+        }
         self.start(id, cx);
         self.zoom = None;
         self.activate(Term(id), w, cx);
+    }
+    fn hide_browser(&mut self) {
+        if self.web_visible && !self.detached.contains(&Browser) {
+            if let Some(web) = &self.web {
+                let _ = web.focus_parent();
+                let _ = web.set_visible(false);
+            }
+            self.web_visible = false;
+            self.web_hidden = Some(Instant::now());
+        }
+    }
+    /// Another folder takes the window. The sessions keep running.
+    fn suspend(&mut self) {
+        self.shown = false;
+        self.resizing = None;
+        self.hide_browser();
+    }
+    fn resume(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.shown = true;
+        match self.active {
+            Term(id) if self.terms.contains_key(&id) => w.focus(&self.terms[&id].read(cx).focus),
+            _ => w.focus(&self.focus),
+        }
+        if self.git_visible() {
+            self.git_action(git::Action::Refresh, w, cx);
+        }
+        cx.notify();
+    }
+    /// The folder is closing for good.
+    fn finish(&mut self) {
+        if let Some(flag) = self.suggesting.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.web.take();
+        self.web_visible = false;
+        self.save_layout();
     }
     /// Frees the memory of a page that has been hidden for a while.
     fn release_browser(&mut self) {
@@ -529,7 +556,8 @@ impl Workspace {
     }
     fn git_visible(&mut self) -> bool {
         self.detached.contains(&Git)
-            || (!self.layout.hidden.contains(&Git)
+            || (self.shown
+                && !self.layout.hidden.contains(&Git)
                 && matches!(
                     self.layout.tree.group(Git),
                     Some(Node::Tabs { active: Git, .. })
@@ -825,13 +853,11 @@ fn create_empty_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
 }
 
 fn main() {
-    let root = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap())
-        .canonicalize()
-        .expect("Carpeta inválida");
-    assert!(root.is_dir(), "Elige una carpeta");
+    let folder = std::env::args_os().nth(1).map(|arg| {
+        let folder = PathBuf::from(arg).canonicalize().expect("Carpeta inválida");
+        assert!(folder.is_dir(), "Elige una carpeta");
+        folder
+    });
     // Set the backends before GTK or GPUI starts worker threads.
     unsafe {
         if let Some(v) = std::env::var_os("WAYLAND_DISPLAY") {
@@ -872,37 +898,19 @@ fn main() {
                     ..window_options()
                 },
                 |w, cx| {
-                    w.set_window_title(&format!("Terminal · {}", root.display()));
-                    let workspace = cx.new(|cx| Workspace::new(root, w, cx));
-                    let handle = workspace.downgrade();
-                    w.on_window_should_close(cx, move |_, cx| {
-                        handle
-                            .update(cx, |s, cx| {
-                                if s.dirty(cx) {
-                                    s.status =
-                                        "Guarda o descarta los cambios antes de cerrar".into();
-                                    cx.notify();
-                                    return false;
-                                }
-                                if !s.detached.is_empty() {
-                                    s.status =
-                                        "Cierra las ventanas de paneles antes de salir".into();
-                                    cx.notify();
-                                    return false;
-                                }
-                                s.web.take();
-                                s.save_layout();
-                                true
-                            })
-                            .unwrap_or(true)
+                    let projects = cx.new(|cx| Projects::new(folder, w, cx));
+                    let handle = projects.downgrade();
+                    w.on_window_should_close(cx, move |w, cx| {
+                        handle.update(cx, |s, cx| s.quit(w, cx)).unwrap_or(true)
                     });
-                    cx.new(|cx| Root::new(workspace, w, cx))
+                    cx.new(|cx| Root::new(projects, w, cx))
                 },
             )
             .unwrap();
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
-                    cx.quit()
+                    // GPUI still holds its X11 client here; quitting at once panics.
+                    cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
                 }
             })
             .detach();

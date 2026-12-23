@@ -1,5 +1,9 @@
 //! CPU y memoria de la aplicación y, por separado, de los agentes abiertos en ella.
-use std::{collections::HashMap, fs, time::Instant};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    time::Instant,
+};
 
 // USER_HZ is fixed at 100 on every Linux architecture this app supports.
 const TICKS_PER_SECOND: f64 = 100.;
@@ -70,6 +74,14 @@ fn parse(stat: &str) -> Option<Process> {
         start: number(19)?,
     })
 }
+/// Sesiones abiertas desde la aplicación, por el PID de su primer proceso.
+#[derive(Default, PartialEq)]
+pub struct Sessions {
+    /// Tienen un agente en marcha.
+    pub agents: BTreeSet<u32>,
+    /// Tienen un agente u otro programa en marcha, y no solo la shell.
+    pub busy: BTreeSet<u32>,
+}
 struct Owned {
     process: Process,
     owner: &'static str,
@@ -78,9 +90,10 @@ struct Owned {
 }
 /// Asigna cada proceso a la aplicación o a un agente. Lo que abre un agente, como sus
 /// servidores MCP, cuenta como suyo. Las shells y las otras ventanas se omiten.
-fn assign(all: Vec<Process>, own: u32) -> Vec<Owned> {
+fn assign(all: Vec<Process>, own: u32) -> (Vec<Owned>, Sessions) {
     let mut children: HashMap<u32, Vec<Process>> = HashMap::new();
     let mut found = Vec::new();
+    let mut sessions = Sessions::default();
     let mut window = String::new();
     for process in all {
         if process.pid == own {
@@ -94,8 +107,8 @@ fn assign(all: Vec<Process>, own: u32) -> Vec<Owned> {
             children.entry(process.parent).or_default().push(process);
         }
     }
-    let mut pending = vec![(own, None)];
-    while let Some((parent, inside)) = pending.pop() {
+    let mut pending = vec![(own, None, None)];
+    while let Some((parent, inside, session)) = pending.pop() {
         for process in children.remove(&parent).unwrap_or_default() {
             if process.name == window {
                 continue;
@@ -105,7 +118,13 @@ fn assign(all: Vec<Process>, own: u32) -> Vec<Owned> {
                 .find(|(command, _)| *command == process.name)
                 .map(|(_, label)| *label);
             let agent = inside.or(agent);
-            pending.push((process.pid, agent));
+            if agent.is_some() {
+                sessions.agents.insert(session.unwrap_or(process.pid));
+            }
+            if agent.is_some() || session.is_some() {
+                sessions.busy.insert(session.unwrap_or(process.pid));
+            }
+            pending.push((process.pid, agent, session.or(Some(process.pid))));
             let browser = parent == own && process.name.starts_with("WebKit");
             if let Some(owner) = agent.or(browser.then_some(APP)) {
                 found.push(Owned {
@@ -116,7 +135,7 @@ fn assign(all: Vec<Process>, own: u32) -> Vec<Owned> {
             }
         }
     }
-    found
+    (found, sessions)
 }
 /// PSS reparte la memoria compartida para no contarla una vez por proceso.
 fn memory(pid: u32) -> u64 {
@@ -142,7 +161,7 @@ pub struct Sampler {
 }
 impl Sampler {
     /// La aplicación va primero y después los agentes en uso.
-    pub fn sample(&mut self) -> Vec<Usage> {
+    pub fn sample(&mut self) -> (Vec<Usage>, Sessions) {
         let own = std::process::id();
         let all = fs::read_dir("/proc")
             .into_iter()
@@ -163,11 +182,12 @@ impl Sampler {
             })
             .collect();
         let mut ticks = HashMap::new();
+        let (found, sessions) = assign(all, own);
         for Owned {
             process,
             owner,
             main,
-        } in assign(all, own)
+        } in found
         {
             let usage = usages.iter_mut().find(|u| u.name == owner).unwrap();
             usage.sessions += usize::from(main);
@@ -185,7 +205,7 @@ impl Sampler {
         }
         self.last = Some((now, ticks));
         usages.retain(|u| u.sessions > 0);
-        usages
+        (usages, sessions)
     }
 }
 
@@ -224,8 +244,14 @@ mod tests {
             process(10, 2, "terminal-gpui"),
             process(11, 10, "claude"),
             process(12, 1, "claude"),
+            process(13, 2, "bash"),
+            process(14, 2, "bash"),
+            process(15, 14, "vite"),
         ];
-        let mut found: Vec<_> = assign(all, 2)
+        let (found, sessions) = assign(all, 2);
+        assert_eq!(sessions.agents, [4, 8].into());
+        assert_eq!(sessions.busy, [4, 8, 14].into());
+        let mut found: Vec<_> = found
             .iter()
             .map(|o| (o.process.pid, o.owner, o.main))
             .collect();
@@ -250,7 +276,7 @@ mod tests {
         while start.elapsed() < Duration::from_millis(700) {
             std::hint::spin_loop();
         }
-        let usage = sampler.sample().remove(0);
+        let usage = sampler.sample().0.remove(0);
         assert!(usage.is_app() && usage.memory > 1 << 20);
         assert!(usage.cpu > 0.5 && usage.cpu <= 105., "{usage:?}");
     }

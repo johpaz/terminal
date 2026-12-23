@@ -262,6 +262,9 @@ impl Session {
             mouse: Default::default(),
         })
     }
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id().filter(|_| !self.finished)
+    }
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         for bytes in self.rx.try_iter().take(24) {

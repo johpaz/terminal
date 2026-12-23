@@ -10,12 +10,12 @@ static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
         include_bytes!("../assets/terminal-gpui.png").to_vec(),
     ))
 });
-const BASE: u32 = 0x10131a;
+pub const BASE: u32 = 0x10131a;
 const SURFACE: u32 = 0x191e28;
 const STRIP: u32 = 0x202633;
-const MINT: u32 = 0x72e6bf;
-const TEXT: u32 = 0xdbe3ef;
-const MUTED: u32 = 0x98a8bf;
+pub const MINT: u32 = 0x72e6bf;
+pub const TEXT: u32 = 0xdbe3ef;
+pub const MUTED: u32 = 0x98a8bf;
 
 fn file_kind(path: &Path) -> (&'static str, u32) {
     let name = path
@@ -76,7 +76,7 @@ fn git_label(state: &str) -> &str {
     }
 }
 
-fn row() -> Div {
+pub fn row() -> Div {
     div().flex().items_center().gap_1().flex_shrink_0()
 }
 fn area(r: Rect) -> Div {
@@ -88,7 +88,7 @@ fn area(r: Rect) -> Div {
         .h(px(r.h.max(0.)))
         .overflow_hidden()
 }
-fn button(
+pub fn button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     active: bool,
@@ -142,12 +142,16 @@ impl Workspace {
             Editor => "Editor".into(),
             Git => "Git".into(),
             Browser => "Navegador".into(),
-            Term(id) => format!("{} {}", self.layout.profiles[id as usize], id + 1),
+            Term(id) => self.layout.session_name(id),
         }
+    }
+    /// Includes the folder: the browser finds its window by this title.
+    fn float_title(&self, p: Panel) -> String {
+        format!("{} · {}", self.label(p), self.root.display())
     }
     fn detach(&mut self, p: Panel, cx: &mut Context<Self>) {
         let workspace = cx.entity();
-        let title = self.label(p);
+        let title = self.float_title(p);
         self.detached.insert(p);
         self.zoom = None;
         if p == Browser {
@@ -297,7 +301,7 @@ impl Workspace {
                         } else {
                             s.layout.tree.remove(p);
                             s.layout.hidden.remove(&p);
-                            s.layout.profiles[id as usize].clear();
+                            s.layout.close_profile(id);
                             s.zoom = None;
                             s.last_term = 0;
                             s.active = Term(0);
@@ -376,9 +380,9 @@ impl Workspace {
     fn browser_view(&mut self, r: Rect, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.web.is_none() && self.web_error.is_empty() && !self.layout.url.is_empty() {
             let title = if self.detached.contains(&Browser) {
-                self.label(Browser)
+                self.float_title(Browser)
             } else {
-                format!("Terminal · {}", self.root.display())
+                projects::window_title(&self.root)
             };
             match browser::open(&title, &self.layout.url) {
                 Ok(web) => self.web = Some(web),
@@ -1122,9 +1126,9 @@ impl Render for Workspace {
         let size = w.viewport_size();
         let r = Rect {
             x: 6.,
-            y: 46.,
+            y: self.top + 46.,
             w: (f32::from(size.width) - 12.).max(1.),
-            h: (f32::from(size.height) - 86.).max(1.),
+            h: (f32::from(size.height) - self.top - 86.).max(1.),
         };
         let mut regions = Vec::new();
         if self.layout.hidden.contains(&self.active) || self.detached.contains(&self.active) {
@@ -1169,22 +1173,12 @@ impl Render for Workspace {
                     ),
             )
             .child(
-                button("project", "Abrir carpeta", false).on_click(cx.listener(|_, _, _, cx| {
-                    cx.background_executor()
-                        .spawn(async move {
-                            if let Ok(out) = Command::new("zenity")
-                                .args(["--file-selection", "--directory"])
-                                .output()
-                                && out.status.success()
-                                && let Ok(exe) = std::env::current_exe()
-                            {
-                                let _ = Command::new(exe)
-                                    .arg(String::from_utf8_lossy(&out.stdout).trim_end())
-                                    .spawn();
-                            }
-                        })
-                        .detach()
-                })),
+                button("project", "Abrir carpeta", false)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(projects::Request::OpenHere))),
+            )
+            .child(
+                button("project-window", "↗ Ventana", false)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(projects::Request::OpenWindow))),
             );
         for key in self.agents.keys() {
             let name = key.clone();
@@ -1259,20 +1253,14 @@ impl Render for Workspace {
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
+            .child(div().h(px(self.top)))
             .child(top)
             .child(bottom);
-        if !self.detached.contains(&Browser)
-            && self.web_visible
-            && !regions
-                .iter()
-                .any(|r| matches!(r,Region::Pane(rect,_,Browser) if rect.h>76.))
+        if !regions
+            .iter()
+            .any(|r| matches!(r,Region::Pane(rect,_,Browser) if rect.h>76.))
         {
-            if let Some(web) = &self.web {
-                let _ = web.focus_parent();
-                let _ = web.set_visible(false);
-            }
-            self.web_visible = false;
-            self.web_hidden = Some(std::time::Instant::now());
+            self.hide_browser();
         }
         for (i, region) in regions.into_iter().enumerate() {
             match region {

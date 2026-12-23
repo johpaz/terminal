@@ -28,6 +28,7 @@ pub enum Node {
 pub struct Layout {
     pub tree: Node,
     pub hidden: BTreeSet<Panel>,
+    /// Perfil de cada sesión según su `Term`; vacío si se cerró.
     pub profiles: Vec<String>,
     pub url: String,
     /// Repositorio elegido en el panel Git.
@@ -52,6 +53,33 @@ impl Default for Layout {
             profiles: vec!["Shell".into()],
             url: String::new(),
             repo: None,
+        }
+    }
+}
+impl Layout {
+    /// Kind of session and its position among the open ones of that kind.
+    pub fn session_name(&self, id: u32) -> String {
+        // A damaged layout may mention a session that no longer exists.
+        let Some(before) = self.profiles.get(..=id as usize) else {
+            return "Sesión".into();
+        };
+        let name = &before[id as usize];
+        let number = before.iter().filter(|p| *p == name).count();
+        format!("{name} {number}")
+    }
+    /// New sessions always go last, so opening one never renumbers the others.
+    pub fn add_profile(&mut self, name: String) -> u32 {
+        self.trim_profiles();
+        self.profiles.push(name);
+        self.profiles.len() as u32 - 1
+    }
+    pub fn close_profile(&mut self, id: u32) {
+        self.profiles[id as usize].clear();
+        self.trim_profiles();
+    }
+    fn trim_profiles(&mut self) {
+        while self.profiles.last().is_some_and(String::is_empty) {
+            self.profiles.pop();
         }
     }
 }
@@ -243,6 +271,29 @@ mod tests {
                 .unwrap();
             assert!((first - width).abs() < 0.1);
         }
+    }
+    #[test]
+    fn numbers_count_only_open_sessions_of_each_kind() {
+        let mut layout = Layout::default();
+        // Saved by earlier versions, which kept every closed session.
+        layout.profiles.resize(18, String::new());
+        layout.profiles.push("Claude".into());
+        layout.profiles.resize(22, String::new());
+        assert_eq!(layout.session_name(0), "Shell 1");
+        assert_eq!(layout.session_name(18), "Claude 1");
+        let shell = layout.add_profile("Shell".into());
+        let claude = layout.add_profile("Claude".into());
+        assert_eq!((shell, claude), (19, 20));
+        assert_eq!(layout.session_name(shell), "Shell 2");
+        assert_eq!(layout.session_name(claude), "Claude 2");
+        layout.close_profile(18);
+        assert_eq!(layout.session_name(claude), "Claude 1");
+        layout.close_profile(claude);
+        layout.close_profile(shell);
+        assert_eq!(layout.profiles, ["Shell"]);
+        let claude = layout.add_profile("Claude".into());
+        assert_eq!((claude, layout.session_name(1)), (1, "Claude 1".into()));
+        assert_eq!(layout.session_name(9), "Sesión");
     }
     #[test]
     fn move_and_split() {

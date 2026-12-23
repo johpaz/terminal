@@ -4,13 +4,17 @@ Aplicación local para Fedora con Rust, GPUI, Alacritty y WebKitGTK. La ventana 
 
 ## Inicio
 
-Busca **Terminal GPUI** en GNOME o ejecuta `terminal-gpui /ruta/al/proyecto`. El lanzador de escritorio abre la carpeta desde la que se instaló la aplicación. Usa **Abrir carpeta** para cambiar de proyecto.
+Busca **Terminal GPUI** en GNOME o ejecuta `terminal-gpui /ruta/al/proyecto`. El lanzador de escritorio recupera las carpetas que tenías abiertas o, la primera vez, abre la carpeta desde la que se instaló la aplicación.
+
+**Abrir carpeta** añade otro proyecto a la misma ventana. Con más de uno aparece arriba una pestaña por carpeta, y cada una conserva sus shells, agentes, archivos, Git, navegador y paneles. Al cambiar de pestaña, los procesos de las demás siguen en marcha. **●** indica que la carpeta tiene un agente abierto. **×** cierra la carpeta y termina sus sesiones; si hay algún programa en marcha, pide un segundo clic. Al recuperar varias carpetas, cada una abre su shell cuando la muestras por primera vez.
+
+**↗ Ventana** abre una carpeta en una ventana independiente. Las ventanas abiertas así, o con una ruta en la línea de comandos, no se recuerdan al volver a iniciar.
 
 Para instalar o actualizar el binario y el icono en tu cuenta, ejecuta `./install.sh`. El instalador usa Cargo, ImageMagick, desktop-file-utils y gtk-update-icon-cache.
 
 ## Desarrollo
 
-Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar en otro repositorio, reemplaza el punto por su ruta o usa **Abrir carpeta**. El selector abre una nueva instancia. La compilación usa las bibliotecas de desarrollo GTK 3, WebKitGTK 4.1 y las dependencias gráficas de GPUI. El selector requiere Zenity.
+Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar en otro repositorio, reemplaza el punto por su ruta o usa **Abrir carpeta**. La compilación usa las bibliotecas de desarrollo GTK 3, WebKitGTK 4.1 y las dependencias gráficas de GPUI. El selector requiere Zenity.
 
 ## Paneles
 
@@ -18,11 +22,11 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 - **◫** y **⊟** separan la pestaña activa hacia la derecha o hacia abajo. Cuando está sola, abren una shell en el nuevo espacio.
 - **−** oculta el grupo completo. Pulsa su nombre en la barra inferior para recuperarlo. **□** maximiza y **❐** restaura.
 - **↗** abre el panel en otra ventana. Ciérrala para devolverlo al proyecto. Al cambiar de ventana el navegador vuelve a cargar la URL. Al minimizar y restaurar conserva la página, salvo que pase 5 minutos oculta sin reproducir sonido: entonces se cierra para liberar memoria y vuelve a cargarse al mostrarla.
-- **×** termina una sesión. Los botones superiores abren procesos independientes en la carpeta del proyecto. Los agentes usan la configuración y autenticación de sus propias CLI.
+- **×** termina una sesión. El número de cada una es su posición entre las abiertas del mismo tipo, así que cambia al cerrar una anterior. Los botones superiores abren procesos independientes en la carpeta del proyecto. Los agentes usan la configuración y autenticación de sus propias CLI.
 - Pulsa **+ Nuevo archivo** en **Archivos**, escribe un nombre o una ruta como `src/ejemplo.rs` y pulsa **Enter**. La carpeta debe existir. Si el editor tiene cambios pendientes, el archivo se crea y la edición actual sigue abierta.
 - En **Archivos**, la flecha inserta la ruta en la última terminal seleccionada. El editor abre un archivo de texto a la vez y admite hasta 2 MB.
 - **Git** se actualiza cada tres segundos cuando está visible. Pulsa **Ver ›** para revisar las líneas añadidas y eliminadas. **Ampliar** muestra la comparación en dos columnas si hay espacio. Pulsa **‹ Cambios** para volver a la lista. La vista muestra hasta 500 líneas de 500 caracteres cada una.
-- Arriba a la derecha se muestran la CPU y la memoria que usa la aplicación, incluido el panel Navegador. Mientras haya un agente de código abierto en la ventana, desde su botón o desde una shell, aparece otro medidor con su consumo y el de los procesos que abre, como los servidores MCP. La CPU se mide sobre la capacidad total del equipo. No se incluyen otras ventanas ni Ollama.
+- Arriba a la derecha se muestran la CPU y la memoria que usa la aplicación, incluido el panel Navegador. Las cifras suman todas las carpetas de la ventana. Mientras haya un agente de código abierto en ella, desde su botón o desde una shell, aparece otro medidor con su consumo y el de los procesos que abre, como los servidores MCP. La CPU se mide sobre la capacidad total del equipo. No se incluyen otras ventanas ni Ollama.
 - Si la carpeta contiene varios repositorios, **Git** muestra un botón por cada uno con su rama y sus cambios. Busca hasta tres niveles de subcarpetas y omite las ocultas, `node_modules`, `target` y `vendor`. Todas las acciones se aplican solo al repositorio elegido. Cada uno conserva su propio mensaje de commit mientras la aplicación está abierta.
 - **+** prepara un archivo y **−** lo retira del índice. **Preparar todos** incluye los archivos nuevos y modificados de la lista, también las eliminaciones. Revisa los archivos antes de usarlo. **Crear commit** incluye el índice completo del repositorio. **Push ↑** abre el asistente de publicación. Sin remoto, el panel propone el nombre de la carpeta y lo busca en tu cuenta de GitHub al abrir o editar el campo. Puedes conectar un repositorio por nombre, usuario/repositorio o URL. Para crear uno nuevo, escribe solo el nombre y elige Privado o Público. Confirma el destino con **Push a origin/rama** para enviar los commits y configurar el seguimiento.
 - **Sugerir con IA** propone un mensaje de commit a partir de los archivos preparados, con un modelo local. Puedes editarlo antes de crear el commit y cancelar mientras se genera. No reemplaza un mensaje que hayas escrito. Los archivos de bloqueo y los diffs largos se resumen.
@@ -31,6 +35,8 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 
 | Atajo | Acción |
 | --- | --- |
+| Ctrl+Mayús+O | Abrir carpeta |
+| Ctrl+Mayús+RePág y Ctrl+Mayús+AvPág | Carpeta anterior y siguiente |
 | Ctrl+B | Archivos |
 | Ctrl+Mayús+B | Navegador |
 | Ctrl+Mayús+G | Git |
