@@ -1,36 +1,43 @@
-//! CPU y memoria de esta ventana y de los procesos que abrió, leídas de /proc.
+//! CPU y memoria de la aplicación y, por separado, de los agentes abiertos en ella.
 use std::{collections::HashMap, fs, time::Instant};
 
 // USER_HZ is fixed at 100 on every Linux architecture this app supports.
 const TICKS_PER_SECOND: f64 = 100.;
 
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Load {
-    /// Porcentaje de la capacidad total del equipo.
-    pub cpu: f64,
-    pub memory: u64,
-}
-#[derive(Clone, Copy, Default, Debug)]
+const APP: &str = "Terminal";
+/// Nombre del proceso y etiqueta de cada agente.
+const AGENTS: [(&str, &str); 5] = [
+    ("claude", "Claude"),
+    ("codex", "Codex"),
+    ("hivecode", "HiveCode"),
+    ("opencode", "OpenCode"),
+    ("kimi", "Kimi"),
+];
+
+#[derive(Clone, Debug)]
 pub struct Usage {
-    pub app: Load,
-    pub children: Load,
+    name: &'static str,
+    sessions: usize,
+    /// Porcentaje de la capacidad total del equipo.
+    cpu: f64,
+    memory: u64,
 }
 impl Usage {
     pub fn label(&self) -> String {
+        let count = if self.sessions > 1 {
+            format!(" ×{}", self.sessions)
+        } else {
+            String::new()
+        };
         format!(
-            "CPU {:.0}% · RAM {}",
-            self.app.cpu + self.children.cpu,
-            size(self.app.memory + self.children.memory)
+            "{}{count}: CPU {:.0}% · RAM {}",
+            self.name,
+            self.cpu,
+            size(self.memory)
         )
     }
-    pub fn detail(&self) -> String {
-        format!(
-            "Aplicación: {:.1}% · {}  |  Shells, agentes y navegador: {:.1}% · {}",
-            self.app.cpu,
-            size(self.app.memory),
-            self.children.cpu,
-            size(self.children.memory)
-        )
+    pub fn is_app(&self) -> bool {
+        self.name == APP
     }
 }
 fn size(bytes: u64) -> String {
@@ -63,25 +70,51 @@ fn parse(stat: &str) -> Option<Process> {
         start: number(19)?,
     })
 }
-/// El proceso indicado y sus descendientes, sin las otras ventanas de la aplicación.
-fn family(all: Vec<Process>, own: u32) -> Vec<Process> {
+struct Owned {
+    process: Process,
+    owner: &'static str,
+    /// Es el proceso principal y no uno que este abrió.
+    main: bool,
+}
+/// Asigna cada proceso a la aplicación o a un agente. Lo que abre un agente, como sus
+/// servidores MCP, cuenta como suyo. Las shells y las otras ventanas se omiten.
+fn assign(all: Vec<Process>, own: u32) -> Vec<Owned> {
     let mut children: HashMap<u32, Vec<Process>> = HashMap::new();
     let mut found = Vec::new();
+    let mut window = String::new();
     for process in all {
         if process.pid == own {
-            found.push(process);
+            window = process.name.clone();
+            found.push(Owned {
+                process,
+                owner: APP,
+                main: true,
+            });
         } else {
             children.entry(process.parent).or_default().push(process);
         }
     }
-    let Some(name) = found.first().map(|p| p.name.clone()) else {
-        return found;
-    };
-    let mut next = 0;
-    while next < found.len() {
-        let nested = children.remove(&found[next].pid).unwrap_or_default();
-        found.extend(nested.into_iter().filter(|p| p.name != name));
-        next += 1;
+    let mut pending = vec![(own, None)];
+    while let Some((parent, inside)) = pending.pop() {
+        for process in children.remove(&parent).unwrap_or_default() {
+            if process.name == window {
+                continue;
+            }
+            let agent = AGENTS
+                .iter()
+                .find(|(command, _)| *command == process.name)
+                .map(|(_, label)| *label);
+            let agent = inside.or(agent);
+            pending.push((process.pid, agent));
+            let browser = parent == own && process.name.starts_with("WebKit");
+            if let Some(owner) = agent.or(browser.then_some(APP)) {
+                found.push(Owned {
+                    process,
+                    owner,
+                    main: inside.is_none() && !browser,
+                });
+            }
+        }
     }
     found
 }
@@ -108,7 +141,9 @@ pub struct Sampler {
     last: Option<(Instant, HashMap<(u32, u64), u64>)>,
 }
 impl Sampler {
-    pub fn sample(&mut self) -> Usage {
+    /// La aplicación va primero y después los agentes en uso.
+    pub fn sample(&mut self) -> Vec<Usage> {
+        let own = std::process::id();
         let all = fs::read_dir("/proc")
             .into_iter()
             .flatten()
@@ -116,18 +151,27 @@ impl Sampler {
             .filter(|e| e.file_name().as_encoded_bytes()[0].is_ascii_digit())
             .filter_map(|e| parse(&fs::read_to_string(e.path().join("stat")).ok()?))
             .collect();
-        let own = std::process::id();
         let now = Instant::now();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-        let mut usage = Usage::default();
+        let mut usages: Vec<_> = std::iter::once(APP)
+            .chain(AGENTS.map(|(_, label)| label))
+            .map(|name| Usage {
+                name,
+                sessions: 0,
+                cpu: 0.,
+                memory: 0,
+            })
+            .collect();
         let mut ticks = HashMap::new();
-        for process in family(all, own) {
-            let load = if process.pid == own {
-                &mut usage.app
-            } else {
-                &mut usage.children
-            };
-            load.memory += memory(process.pid);
+        for Owned {
+            process,
+            owner,
+            main,
+        } in assign(all, own)
+        {
+            let usage = usages.iter_mut().find(|u| u.name == owner).unwrap();
+            usage.sessions += usize::from(main);
+            usage.memory += memory(process.pid);
             let key = (process.pid, process.start);
             if let Some((then, before)) = &self.last {
                 // A process missing from the previous sample started after it.
@@ -135,19 +179,20 @@ impl Sampler {
                     .ticks
                     .saturating_sub(before.get(&key).copied().unwrap_or(0));
                 let seconds = now.duration_since(*then).as_secs_f64().max(0.001);
-                load.cpu += used as f64 / TICKS_PER_SECOND / seconds / cores * 100.;
+                usage.cpu += used as f64 / TICKS_PER_SECOND / seconds / cores * 100.;
             }
             ticks.insert(key, process.ticks);
         }
         self.last = Some((now, ticks));
-        usage
+        usages.retain(|u| u.sessions > 0);
+        usages
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{process::Command, thread::sleep, time::Duration};
+    use std::time::Duration;
 
     #[test]
     fn parses_names_with_parentheses() {
@@ -157,7 +202,7 @@ mod tests {
         assert!(parse("").is_none());
     }
     #[test]
-    fn skips_other_windows_and_their_children() {
+    fn separates_the_app_from_each_agent() {
         let process = |pid, parent, name: &str| Process {
             pid,
             parent,
@@ -166,36 +211,59 @@ mod tests {
             start: 0,
         };
         let all = vec![
-            process(4, 3, "node"),
             process(1, 0, "systemd"),
-            process(2, 1, "app"),
-            process(3, 2, "bash"),
-            process(5, 2, "app"),
-            process(6, 5, "bash"),
-            process(7, 1, "bash"),
+            process(2, 1, "terminal-gpui"),
+            process(3, 2, "WebKitWebProces"),
+            process(4, 2, "bash"),
+            process(5, 4, "claude"),
+            process(6, 5, "node"),
+            process(7, 6, "codex"),
+            process(8, 2, "codex"),
+            process(9, 4, "cargo"),
+            // Another window opened from this one, and an agent outside of it.
+            process(10, 2, "terminal-gpui"),
+            process(11, 10, "claude"),
+            process(12, 1, "claude"),
         ];
-        let pids: Vec<_> = family(all, 2).iter().map(|p| p.pid).collect();
-        assert_eq!(pids, [2, 3, 4]);
+        let mut found: Vec<_> = assign(all, 2)
+            .iter()
+            .map(|o| (o.process.pid, o.owner, o.main))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                (2, "Terminal", true),
+                (3, "Terminal", false),
+                (5, "Claude", true),
+                (6, "Claude", false),
+                (7, "Claude", false),
+                (8, "Codex", true),
+            ]
+        );
     }
     #[test]
-    fn measures_a_busy_child() {
+    fn measures_its_own_work() {
         let mut sampler = Sampler::default();
-        let mut child = Command::new("sh")
-            .args(["-c", "while :; do :; done"])
-            .spawn()
-            .unwrap();
         sampler.sample();
-        sleep(Duration::from_millis(700));
-        let usage = sampler.sample();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(usage.app.memory > 1 << 20 && usage.children.memory > 0);
-        assert!(usage.children.cpu > 0.5, "{usage:?}");
-        assert!(usage.app.cpu + usage.children.cpu <= 105., "{usage:?}");
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(700) {
+            std::hint::spin_loop();
+        }
+        let usage = sampler.sample().remove(0);
+        assert!(usage.is_app() && usage.memory > 1 << 20);
+        assert!(usage.cpu > 0.5 && usage.cpu <= 105., "{usage:?}");
     }
     #[test]
     fn formats_sizes() {
         assert_eq!(size(512 << 20), "512 MB");
         assert_eq!(size(1536 << 20), "1.5 GB");
+        let usage = Usage {
+            name: "Claude",
+            sessions: 2,
+            cpu: 3.2,
+            memory: 700 << 20,
+        };
+        assert_eq!(usage.label(), "Claude ×2: CPU 3% · RAM 700 MB");
     }
 }

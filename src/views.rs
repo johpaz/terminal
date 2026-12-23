@@ -1194,17 +1194,13 @@ impl Render for Workspace {
         }
         // The meter stays outside the scrolling area so it is always visible.
         let mut top = row().w_full().child(top);
-        if let Some(usage) = self.usage {
+        for usage in &self.usage {
             top = top.child(
                 div()
-                    .id("usage")
                     .flex_shrink_0()
-                    .px_3()
-                    .text_color(rgb(MUTED))
-                    .child(usage.label())
-                    .tooltip(move |w, cx| {
-                        gpui_component::tooltip::Tooltip::new(usage.detail()).build(w, cx)
-                    }),
+                    .px_2()
+                    .text_color(rgb(if usage.is_app() { MUTED } else { MINT }))
+                    .child(usage.label()),
             );
         }
         let mut bottom = row()

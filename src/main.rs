@@ -75,7 +75,7 @@ struct Workspace {
     suggesting: Option<Arc<AtomicBool>>,
     suggested: String,
     status: String,
-    usage: Option<usage::Usage>,
+    usage: Vec<usage::Usage>,
     last_term: u32,
 }
 fn config_dir() -> PathBuf {
@@ -181,7 +181,7 @@ impl Workspace {
             suggesting: None,
             suggested: String::new(),
             status: String::new(),
-            usage: None,
+            usage: Vec::new(),
             last_term: 0,
         };
         s.start(0, cx);
@@ -235,8 +235,12 @@ impl Workspace {
                 sampler = back;
                 let shown = this.update(cx, |s, cx| {
                     // Redraw only when the visible figures change.
-                    let changed = s.usage.is_none_or(|old| old.label() != usage.label());
-                    s.usage = Some(usage);
+                    let changed = !s
+                        .usage
+                        .iter()
+                        .map(usage::Usage::label)
+                        .eq(usage.iter().map(usage::Usage::label));
+                    s.usage = usage;
                     if changed {
                         cx.notify();
                     }
