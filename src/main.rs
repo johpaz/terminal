@@ -28,6 +28,8 @@ use std::{
 };
 use terminal::Session;
 
+/// The loader icon turns an eighth on each step.
+const LOADER_STEP: Duration = Duration::from_millis(125);
 const APP_ID: &str = "io.github.johnpaez.TerminalGPUI";
 
 fn window_options() -> WindowOptions {
@@ -77,6 +79,7 @@ struct Workspace {
     git_revision: u64,
     message: Entity<InputState>,
     suggesting: Option<Arc<AtomicBool>>,
+    suggesting_since: Instant,
     suggested: String,
     status: String,
     usage: Vec<usage::Usage>,
@@ -188,6 +191,7 @@ impl Workspace {
             git_revision: 0,
             message: cx.new(|cx| InputState::new(w, cx).placeholder("Mensaje del commit")),
             suggesting: None,
+            suggesting_since: Instant::now(),
             suggested: String::new(),
             status: String::new(),
             usage: Vec::new(),
@@ -664,7 +668,29 @@ impl Workspace {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.suggesting = Some(cancel.clone());
-        self.status = "Generando sugerencia…".into();
+        self.suggesting_since = Instant::now();
+        self.status.clear();
+        // Moves the loader. A few steps per second are enough and leave the CPU to the model.
+        let current = cancel.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(LOADER_STEP).await;
+                let working = this.update(cx, |s, cx| {
+                    let working = s
+                        .suggesting
+                        .as_ref()
+                        .is_some_and(|c| Arc::ptr_eq(c, &current));
+                    if working && s.git_visible() {
+                        cx.notify();
+                    }
+                    working
+                });
+                if !working.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
         let root = self.repo.clone();
         let flag = cancel.clone();
         let task = cx

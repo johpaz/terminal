@@ -450,7 +450,12 @@ mod tests {
         let first = remember(&dir);
         assert!(first.is_some() && remember(&dir).is_none());
         drop(first);
-        assert!(remember(&dir).is_some());
+        // A process started by another test may hold a copy of the lock until it executes.
+        let free = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            remember(&dir).is_some()
+        });
+        assert!(free);
         fs::remove_dir_all(dir)?;
         Ok(())
     }

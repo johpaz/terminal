@@ -1096,7 +1096,26 @@ impl Workspace {
                     .child("Sin archivos preparados"),
             );
         }
-        panel.child(Input::new(&self.message)).child(actions)
+        panel = panel.child(Input::new(&self.message));
+        if self.suggesting.is_some() {
+            let elapsed = self.suggesting_since.elapsed();
+            let step = elapsed.as_millis() / LOADER_STEP.as_millis() % 8;
+            panel = panel.child(
+                row()
+                    .gap_2()
+                    .text_color(rgb(MINT))
+                    .child(
+                        Icon::new(IconName::LoaderCircle)
+                            .size(px(16.))
+                            .transform(Transformation::rotate(percentage(step as f32 / 8.))),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                        "La IA está escribiendo el mensaje… {} s",
+                        elapsed.as_secs()
+                    ))),
+            );
+        }
+        panel.child(actions)
     }
 }
 fn collect(
