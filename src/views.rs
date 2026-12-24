@@ -1,5 +1,7 @@
 use super::*;
+mod agent;
 mod review;
+pub use agent::Access;
 use gpui_component::{Icon, IconName, input::Input};
 use panels::Region;
 pub use review::Selection;
@@ -14,6 +16,8 @@ static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
 pub const BASE: u32 = 0x10131a;
 const SURFACE: u32 = 0x191e28;
 const STRIP: u32 = 0x202633;
+/// Height of the row that asks about a site.
+const QUESTION: f32 = 36.;
 pub const MINT: u32 = 0x72e6bf;
 pub const TEXT: u32 = 0xdbe3ef;
 pub const MUTED: u32 = 0x98a8bf;
@@ -391,6 +395,14 @@ impl Workspace {
                 Err(e) => self.web_error = e.to_string(),
             }
         }
+        let question = self.agent_question(cx);
+        // The page is a window of its own, so it makes room for the question.
+        let shift = if question.is_some() { QUESTION } else { 0. };
+        let r = Rect {
+            y: r.y + shift,
+            h: r.h - shift,
+            ..r
+        };
         if let Some(web) = &self.web
             && r.h > 76.
         {
@@ -418,6 +430,7 @@ impl Workspace {
         bar = bar
             .child(div().flex_1().min_w_0().child(Input::new(&self.address)))
             .child(button("go", "Ir", true).on_click(cx.listener(|s, _, _, cx| s.navigate(cx))))
+            .child(self.agent_button(cx))
             .child(
                 button("external", "↗", false).on_click(cx.listener(|s, _, _, cx| {
                     if let Ok(url) = browser::address(&s.address.read(cx).value()) {
@@ -425,7 +438,12 @@ impl Workspace {
                     }
                 })),
             );
-        let mut page = div().size_full().flex().flex_col().child(bar);
+        let mut page = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .children(question);
         if self.layout.url.is_empty() {
             let mut links = row();
             for port in [5173, 3000, 8080] {

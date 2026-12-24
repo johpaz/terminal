@@ -1,3 +1,4 @@
+mod agent;
 mod browser;
 mod editor;
 mod git;
@@ -62,6 +63,9 @@ struct Workspace {
     /// Momento en que se ocultó la página; tras `browser::IDLE` se cierra.
     web_hidden: Option<Instant>,
     web_error: String,
+    /// Conexión de los agentes con el navegador; `None` si no se pudo crear.
+    agent: Option<agent::Host>,
+    access: views::Access,
     /// Repositorio activo: puede ser la carpeta abierta, una superior o una interior.
     repo: PathBuf,
     repos: Vec<git::Repo>,
@@ -178,6 +182,8 @@ impl Workspace {
             web_visible: false,
             web_hidden: None,
             web_error: String::new(),
+            agent: None,
+            access: Default::default(),
             repo,
             repos: Default::default(),
             scanning: false,
@@ -204,6 +210,13 @@ impl Workspace {
             shown: true,
             last_term: 0,
         };
+        match agent::Host::new() {
+            Ok((host, requests)) => {
+                s.agent = Some(host);
+                s.serve_agents(requests, w, cx);
+            }
+            Err(e) => s.status = format!("Los agentes no podrán usar el navegador: {e}"),
+        }
         s.start(0, cx);
         if let Some(term) = s.terms.get(&0) {
             w.focus(&term.read(cx).focus)
@@ -303,7 +316,11 @@ impl Workspace {
             self.status = "Perfil ausente".into();
             return;
         };
-        match Session::open(&self.root, args, cx) {
+        let (args, env) = match &self.agent {
+            Some(host) => agent::connect(args, &host.socket),
+            None => (args.clone(), Vec::new()),
+        };
+        match Session::open(&self.root, &args, &env, cx) {
             Ok(s) => {
                 self.terms.insert(id, cx.new(|_| s));
             }
@@ -891,6 +908,12 @@ fn create_empty_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+        let socket = std::env::args_os()
+            .nth(2)
+            .or_else(|| std::env::var_os(agent::SOCKET));
+        return agent::bridge(socket.map(PathBuf::from));
+    }
     let folder = std::env::args_os().nth(1).map(|arg| {
         let folder = PathBuf::from(arg).canonicalize().expect("Carpeta inválida");
         assert!(folder.is_dir(), "Elige una carpeta");

@@ -223,7 +223,12 @@ impl Drop for Session {
     }
 }
 impl Session {
-    pub fn open(root: &Path, argv: &[String], cx: &mut App) -> anyhow::Result<Self> {
+    pub fn open(
+        root: &Path,
+        argv: &[String],
+        env: &[(String, String)],
+        cx: &mut App,
+    ) -> anyhow::Result<Self> {
         let initial = SizeGrid(90, 30);
         let pair = native_pty_system().openpty(initial.pty())?;
         let mut command = CommandBuilder::new(&argv[0]);
@@ -246,6 +251,9 @@ impl Session {
             command.env("WAYLAND_DISPLAY", display);
         }
         command.env_remove("GDK_BACKEND");
+        for (name, value) in env {
+            command.env(name, value);
+        }
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
         let child = pair.slave.spawn_command(command)?;

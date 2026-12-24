@@ -34,6 +34,9 @@ pub struct Layout {
     /// Repositorio elegido en el panel Git.
     #[serde(default)]
     pub repo: Option<PathBuf>,
+    /// Los agentes de la carpeta pueden usar el navegador.
+    #[serde(default)]
+    pub agent_browser: bool,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -53,6 +56,7 @@ impl Default for Layout {
             profiles: vec!["Shell".into()],
             url: String::new(),
             repo: None,
+            agent_browser: false,
         }
     }
 }

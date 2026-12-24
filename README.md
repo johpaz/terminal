@@ -32,6 +32,7 @@ Desde la carpeta del proyecto ejecuta `cargo run --locked -- .`. Para trabajar e
 - **Sugerir con IA** propone un mensaje de commit a partir de los archivos preparados, con un modelo local. Puedes editarlo antes de crear el commit y cancelar mientras se genera. No reemplaza un mensaje que hayas escrito. Los archivos de bloqueo y los diffs largos se resumen.
 - En HiveCode, la rueda, el clic izquierdo y el arrastre se envían al programa cuando solicita el ratón. Usa **Mayús + arrastrar** para seleccionar texto. **PgUp** y **PgDn** en la barra de la terminal permiten navegar por páginas.
 - En **Navegador**, escribe una URL o pulsa uno de los puertos para abrir un servidor que ya esté ejecutándose.
+- **Agente: no / Agente: sí**, en **Navegador**, decide si los agentes de la carpeta pueden usar ese mismo navegador. Está apagado hasta que lo actives y se recuerda por carpeta. Encendido, el agente puede abrir páginas, leer su texto, ver los errores de la consola y tomar capturas de lo que tú ves. No puede hacer clic ni escribir. Las páginas de este equipo (`localhost`) no piden más permiso; para cualquier otro sitio aparece una pregunta y el permiso dura hasta cerrar la carpeta. El botón dice **● Agente mirando** mientras lo usa.
 
 | Atajo | Acción |
 | --- | --- |
@@ -62,6 +63,8 @@ La aplicación guarda la distribución y la URL por proyecto en `$XDG_CONFIG_HOM
 Para añadir botones crea `profiles.json` en ese directorio con un mapa de nombres a listas de ejecutable y argumentos. Por ejemplo, `{"Python":["python3","-i"]}`. Los comandos deben estar en el PATH de la aplicación o usar rutas absolutas.
 
 Las sugerencias de commit usan `curl` y, por defecto, `qwen3.5:4b` en Ollama (`ollama pull qwen3.5:4b`). Para usar otro modelo o `llama-server`, crea `ai.json` en ese directorio con la URL base compatible con OpenAI. Por ejemplo, `{"url":"http://127.0.0.1:8080/v1","model":"gemma"}`. El diff se envía a esa URL. Con un servidor remoto o un modelo `:cloud` de Ollama, el código sale de tu equipo.
+
+Claude, Codex y OpenCode reciben el navegador al iniciarlos con su botón, solo para esa sesión y sin cambiar su configuración. Para otros agentes, o para los que escribas en una shell, registra un servidor MCP con el comando `terminal-gpui --mcp`. Funciona solo dentro de la aplicación: usa la variable `TERMINAL_GPUI_SOCKET`, que señala un socket privado de la carpeta.
 
 ## Verificación
 
